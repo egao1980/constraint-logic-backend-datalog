@@ -16,7 +16,9 @@ counts of its last evaluation only."))
   "(:rounds n :derived n :kept n :subsumed n) of BACKEND's last evaluation: the rounds run, the heads derived
 (one for each choice of facts whose constraints can hold), those that entered the model, and the facts removed
 from the model because a later one covers them. After an update they count the work of that update only. All
-zero before the first evaluation."
+zero before the first evaluation. There is one record for each backend object, not for each program: the last
+evaluation is that of whichever program on BACKEND was written last, and the programs made without a :backend
+share the default one."
   (check-type backend datalog-backend)
   (let ((statistics (backend-statistics backend)))
     (list :rounds (statistics-rounds statistics)
@@ -25,10 +27,12 @@ zero before the first evaluation."
           :subsumed (statistics-subsumed statistics))))
 
 (defun datalog-backend-update-statistics (backend)
-  "(:mode m :retracted n) of BACKEND's last evaluation. :mode is :incremental when the evaluation was an
-update that started from the model before it, :from-nothing otherwise, and before the first evaluation;
-:retracted is the number of facts of the model before that an incremental update removed, base facts and facts a
-new one covers included, 0 from nothing."
+  "(:mode m :retracted n) of BACKEND's last evaluation, of whichever program on it that was (see
+DATALOG-BACKEND-STATISTICS). :mode is :incremental when the evaluation was an update that started from the model
+before it, :from-nothing otherwise, and before the first evaluation; :retracted is the number of facts of the model
+before that an incremental update removed, base facts and facts a new one covers included, 0 from nothing. A fact
+that was dropped and derived again in the update is not counted here, but in the :derived and :kept of
+DATALOG-BACKEND-STATISTICS."
   (check-type backend datalog-backend)
   (let ((statistics (backend-statistics backend)))
     (list :mode (statistics-mode statistics)

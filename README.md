@@ -22,8 +22,9 @@ The first backend of [`constraint-logic-protocol`](https://github.com/egao1980/c
 - `datalog-backend`: capabilities `(:negation :builtins :explain :incremental)`.
 - `(datalog-backend-statistics backend)` → `(:rounds n :derived n :kept n :subsumed n)` of its last evaluation; after an update the counts are of that update.
 - `(datalog-backend-update-statistics backend)` → `(:mode m :retracted n)` of its last evaluation: `:incremental` or `:from-nothing`, and the number of facts of the model before that an update removed.
-- Needs `constraint-logic-protocol` 0.2.0. An evaluation stops, incomplete, at the step budget (`:steps`), at a question the store leaves open (`:store`) and at a derived fact whose numbers are larger than `*constraint-logic-size-limit*` (`:size`); each is signalled as `constraint-logic-budget-exceeded` with `store-value` first. A stop leaves the model as it was: no fact of a stopped program covers another.
-- `why-not` tries the literals in the order of the rule's body with the head's variables bound by the atom, says `:incomplete` when the rule would derive the atom from what a stopped evaluation derived, and returns NIL, NIL when the store leaves a question it needs open.
+- Both readers answer from one record for each backend object: that of the last evaluation or update of any program on it. Programs made without `:backend` share the default backend, so read the statistics right after the write, or give a program its own `(make-instance 'datalog-backend)`.
+- Needs `constraint-logic-protocol` 0.2.0. An evaluation stops, incomplete, at the step budget (`:steps`), at a question the store leaves open (`:store`) and at a derived fact whose numbers are larger than `*constraint-logic-size-limit*` (`:size`); each is signalled as `constraint-logic-budget-exceeded` with `store-value` first. Every fact of a stopped program holds, and none covers another.
+- `why-not` tries the literals in the order of the rule's body with the head's variables bound by the atom, and for each literal the facts in the order of the model (`constrained-fact<`). So its reasons and cores depend on the rules and the facts of the model, not on the order of the base facts or on earlier writes. It says `:incomplete` when the rule would derive the atom from what a stopped evaluation derived, and returns NIL, NIL when the store leaves a question it needs open.
 
 ## Updates
 
@@ -32,7 +33,13 @@ The first backend of [`constraint-logic-protocol`](https://github.com/egao1980/c
 (datalog-backend-update-statistics (program-backend *p*))       ; => (:mode :incremental :retracted …)
 ```
 
-A write on a complete program, a retraction too, is evaluated from the model before it and the change; the model, the delta and the proofs are those of an evaluation from nothing. A fact stays when its proof rests on no retracted fact and needs no atom absent that holds now. A lost fact is looked for again with the rules' heads bound by it, which also brings back what it had covered. The budget of a write is charged for the facts that write keeps. A write on a program that is not complete is evaluated from nothing. A write stopped at a budget leaves a model in which every fact holds and none covers another, but a base fact whose covering the written bounds do not decide can be missing from it until the next write, which evaluates from nothing. The model before a write is never changed.
+A write on a complete program, a retraction too, is evaluated from the model before it and the change; the model, the delta and the proofs are those of an evaluation from nothing. The statistics are those of the last write on that backend object, whichever program it was on. The model before a write is never changed.
+
+**What a write keeps.** A fact stays when its proof rests on no retracted fact and needs no atom absent that holds now, and, where its stratum lost a fact, when the premises of its proof in that stratum stay too. A premise that another fact had covered is not in the model and so does not stay: the fact derived from it is dropped, and derived again if it still holds. A lost fact is looked for again with the rules' heads bound by it, which also brings back what it had covered.
+
+**What a write is charged.** The budget of a write is charged for the facts that write keeps, and a fact that is dropped and derived again is one of them. So a complete write can take many more steps than its delta has facts, and a budget sized by the change can stop it. Counting from 0 to 30 with a second start at 10, the retraction of that start removes one fact and takes 21 steps, because the proofs of the numbers from 10 to 30 rested on it.
+
+**What a stopped write leaves.** A write on a program that is not complete is evaluated from nothing. A write stopped at a budget leaves a model in which every fact holds and none covers another. Every base fact is in it or covered by a fact of it, with one exception: when the store leaves open whether one of two base facts covers the other and nobody answers the `:store` signal, one of the two is left out until a later write decides it. (An evaluation from nothing that stops at such a question while it loads the base facts leaves out the base facts after it too.)
 
 ## Cost
 
