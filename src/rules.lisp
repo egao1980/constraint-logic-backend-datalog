@@ -22,10 +22,6 @@ order, the PLAN (a list of PLAN-STEPs) and ATOMS, the number of positive body at
   (plan nil :type list :read-only t)
   (atoms 0 :type fixnum :read-only t))
 
-(defun negation-literal-p (literal)
-  "Is LITERAL (not ATOM)?"
-  (and (consp literal) (eq (first literal) 'not)))
-
 (defun term-variables (form)
   "The logic variables of FORM, a tree of terms, each once, in order of first occurrence."
   (let ((variables '()))
@@ -35,16 +31,19 @@ order, the PLAN (a list of PLAN-STEPs) and ATOMS, the number of positive body at
       (walk form))
     (nreverse variables)))
 
-(defun prepare-rule (rule)
-  "The PREPARED of the checked RULE. The plan is RULE-BODY in order, except that a negated atom or a built-in
-whose variables the positive atoms before it do not all bind stands right after the positive atom that binds
-the last of them: the protocol's check guarantees there is one."
-  (let ((plan '()) (bound '()) (waiting '()) (atoms 0))
+(defun prepare-rule (rule &optional bound)
+  "The PREPARED of the checked RULE. BOUND are the variables that are bound before the body is tried: none for
+evaluation, the head's variables for a why-not, where the atom binds them. The plan is RULE-BODY in order,
+except that a negated atom or a built-in whose variables BOUND and the positive atoms before it do not all bind
+stands right after the positive atom that binds the last of them, the first place where it is ground: the
+protocol's check guarantees there is one. A step keeps the index its literal has in RULE-BODY. The literals
+are read as RULE-BODY normalises them: a negation is (CL:NOT atom)."
+  (let ((plan '()) (bound (copy-list bound)) (waiting '()) (atoms 0))
     (flet ((ready-p (step)
              (subsetp (term-variables (plan-step-literal step)) bound)))
       (loop for literal in (clp:rule-body rule)
             for index of-type fixnum from 0
-            do (cond ((negation-literal-p literal)
+            do (cond ((clp:negated-literal-p literal)
                       (let ((step (make-plan-step :kind :negation :literal literal :index index
                                                   :atom (second literal))))
                         (if (ready-p step) (push step plan) (push step waiting))))
@@ -74,8 +73,4 @@ the last of them: the protocol's check guarantees there is one."
 (defun rule-strata (rules)
   "The strata of the checked RULES: lists of relations, lowest first, as LOGIC-PROTOCOL:STRATIFY gives them
 for the rules without their :WHERE literals."
-  (lp:stratify
-   (mapcar (lambda (rule)
-             (let ((form (clp:rule-form rule)))
-               (lp:parse-rule (list* (first form) (clp:rule-head rule) (third form) (clp:rule-body rule)))))
-           rules)))
+  (lp:stratify (mapcar #'clp:rule-logic-rule rules)))

@@ -48,43 +48,56 @@ it, and not at all when there is no constraint."
                  (values (mapcar (lambda (position) (nth position entries)) positions) t)
                  (values nil nil)))))))
 
-(defun rule-reason (prepared model atom store)
-  "The reason why the rule of PREPARED does not derive the ground ATOM over MODEL, or NIL when its head does
-not agree with ATOM."
-  (multiple-value-bind (bindings agree-p) (match-head (prepared-head prepared) atom)
+(defun rule-reason (rule model atom store ask)
+  "The reason why the checked RULE does not derive the ground ATOM over MODEL, or NIL when its head does not
+agree with ATOM. The literals are tried in the order of RULE-BODY with the head's variables bound by ATOM (a
+test whose variables are not bound where it stands is tried at the first later place where they are, and keeps
+its own index). A choice that satisfies every literal and whose constraints can hold makes the reason
+:INCOMPLETE: the rule would derive ATOM from the facts of MODEL, which an evaluation that stopped did not get
+to. :CONSTRAINTS is given only when the constraints of every complete choice cannot hold, with the core of the
+first. ASK: see MAP-CHOICES."
+  (declare (type function ask))
+  (multiple-value-bind (bindings agree-p) (match-head (clp:rule-head rule) atom)
     (unless agree-p
       (return-from rule-reason nil))
-    (let* ((rule (prepared-rule prepared))
+    (let* ((prepared (prepare-rule rule (mapcar #'car bindings)))
            (complete-p nil)
+           (first-core nil)
            (failed
-             (map-choices prepared (make-choice :bindings bindings) model store
-                          ;; an undecided answer that nobody handles: that fact does not count as covering
-                          (lambda (question) (ask-store store question (constantly nil)))
+             (map-choices prepared (make-choice :bindings bindings) model store ask
                           (lambda (number table)
                             (declare (ignore number))
                             (values 0 (fill-pointer (table-log table))))
                           (lambda (choice)
-                            (setf complete-p t)
                             (multiple-value-bind (core infeasible-p) (choice-core prepared choice store)
-                              (when infeasible-p
+                              (unless infeasible-p
                                 (return-from rule-reason
-                                  (clp:make-reason :rule rule :kind :constraints :core core))))))))
-      (cond (complete-p
-             ;; only on a model that is not complete: every complete choice has constraints that can hold
-             (clp:make-reason :rule rule :kind :constraints))
-            (t
-             (clp:make-reason :rule rule
-                              :kind (ecase (plan-step-kind failed)
-                                      (:atom :no-match)
-                                      (:negation :negation)
-                                      (:builtin :builtin))
-                              :literal (plan-step-literal failed)
-                              :index (plan-step-index failed)))))))
+                                  (clp:make-reason :rule rule :kind :incomplete)))
+                              (unless complete-p
+                                (setf complete-p t
+                                      first-core core)))))))
+      (if complete-p
+          (clp:make-reason :rule rule :kind :constraints :core first-core)
+          (clp:make-reason :rule rule
+                           :kind (ecase (plan-step-kind failed)
+                                   (:atom :no-match)
+                                   (:negation :negation)
+                                   (:builtin :builtin))
+                           :literal (plan-step-literal failed)
+                           :index (plan-step-index failed))))))
 
 (defun why-not (model rules atom store)
-  "The WHY-NOT of the ground ATOM over MODEL: one reason per rule of RULES whose head agrees, in order."
-  (clp:make-why-not :fact atom
-                    :reasons (loop for rule in rules
-                                   for reason = (rule-reason (prepare-rule rule) model atom store)
-                                   when reason
-                                     collect reason)))
+  "The WHY-NOT of the ground ATOM over MODEL: one reason per rule of RULES whose head agrees, in order; and T.
+When a question to STORE that a reason needs (whether a fact covers a negated atom) stays undecided and nobody
+gives a new budget, nothing is guessed: the values are NIL and NIL."
+  (flet ((ask (question)
+           (multiple-value-bind (answer decided-p) (clp:call-deciding store question)
+             (unless decided-p
+               (return-from why-not (values nil nil)))
+             answer)))
+    (values (clp:make-why-not :fact atom
+                              :reasons (loop for rule in rules
+                                             for reason = (rule-reason rule model atom store #'ask)
+                                             when reason
+                                               collect reason))
+            t)))

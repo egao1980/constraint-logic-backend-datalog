@@ -13,37 +13,28 @@ the model. SUBSUMED: the facts removed from the model because a later one covers
 
 (defstruct (run (:copier nil) (:predicate nil))
   "One evaluation. MODEL is being built; STORE is asked; BUDGETED are the relations whose kept facts are
-steps; ALLOWANCE is the number of steps allowed so far, STEPS those taken; STATISTICS the counts; STOP a
-function of no arguments that leaves the evaluation and does not return."
+steps; ALLOWANCE is the number of steps allowed so far, STEPS those taken; SIZE-LIMIT the largest size
+(CLP:FACT-SIZE) a derived fact may have, NIL for no limit; STATISTICS the counts; STOP a function of no
+arguments that leaves the evaluation and does not return."
   (model nil :read-only t)
   (store nil :read-only t)
   (budgeted '() :type list :read-only t)
   (allowance 0 :type (integer 0))
   (steps 0 :type (integer 0))
+  (size-limit nil :type (or null (integer 0)))
   (statistics nil :type statistics :read-only t)
   (stop nil :type function :read-only t))
 
-(defun ask-store (store question declined)
-  "Ask QUESTION, a function of a budget (NIL: the store's own) that returns an answer and whether it was
-decided. While it is undecided, signal CONSTRAINT-LOGIC-BUDGET-EXCEEDED with the reason :STORE and the budget
-of STORE; with an allowance N the same question is asked again, here, with the budget N. When nobody handles
-the condition the result is what the function DECLINED returns, if it returns."
-  (declare (type function question declined))
-  (let ((budget nil))
-    (loop
-      (multiple-value-bind (answer decided-p) (funcall question budget)
-        (when decided-p
-          (return answer)))
-      (setf budget (clp:signal-budget-exceeded :store (clp:store-budget store)))
-      (unless budget
-        (return (funcall declined))))))
-
 (defun run-ask (run question)
-  "ASK-STORE for the evaluation RUN: an undecided answer that nobody handles stops the evaluation."
-  (ask-store (run-store run) question (run-stop run)))
+  "The decided answer of the store of RUN to QUESTION, through CLP:CALL-DECIDING: an undecided answer that
+nobody handles stops the evaluation."
+  (multiple-value-bind (answer decided-p) (clp:call-deciding (run-store run) question)
+    (if decided-p
+        answer
+        (funcall (run-stop run)))))
 
 (defun covers-question (store general specific)
-  "The question, for ASK-STORE, whether the fact GENERAL covers the fact SPECIFIC."
+  "The question, for CLP:CALL-DECIDING, whether the fact GENERAL covers the fact SPECIFIC."
   (lambda (budget)
     (clp:fact-covers-p general specific :store store :budget budget)))
 
@@ -72,31 +63,47 @@ evaluation stops."
              (incf (run-allowance run) further)))
   (incf (run-steps run)))
 
+(defun check-size (run fact)
+  "Hold the derived, canonical FACT against the size limit of RUN. While it is larger, signal
+CONSTRAINT-LOGIC-BUDGET-EXCEEDED with the reason :SIZE and the limit: an allowance N is the limit for the rest
+of the evaluation, and FACT is held against it; not handled, the evaluation stops."
+  (when (run-size-limit run)
+    (let ((size (clp:fact-size fact)))
+      (loop while (> size (run-size-limit run))
+            do (let ((further (clp:signal-budget-exceeded :size (run-size-limit run))))
+                 (unless further
+                   (funcall (run-stop run)))
+                 (check-type further (integer 0))
+                 (setf (run-size-limit run) further))))))
+
 (defun add-fact (run fact make-proof &key base)
   "Add the canonical FACT to the model of RUN, in this order: a fact that a fact of the model covers is
-dropped and is no step; a derived fact of a budgeted relation is charged; the fact is kept with the proof
-MAKE-PROOF returns; the facts of the model it covers are removed. BASE: a base fact, which is no step and is
-not counted as kept. Returns the entry, or NIL for a covered fact."
+dropped and is no step; the facts of the model it covers are found; a derived fact of a budgeted relation is
+charged; the fact is kept with the proof MAKE-PROOF returns; the facts found are removed. Every question and
+the charge come before the model changes, so a stop at any of them leaves the model as it was. BASE: a base
+fact, which is no step and is not counted as kept. Returns the entry, or NIL for a covered fact."
   (declare (type function make-proof))
   (let* ((relation (lp:atom-relation (clp:constrained-fact-pattern fact)))
          (table (ensure-table (run-model run) relation))
-         (statistics (run-statistics run)))
+         (statistics (run-statistics run))
+         (covered '()))
     (when (covered-p run table fact)
       (return-from add-fact nil))
+    ;; a ground fact covers itself only, and it is not there
+    (unless (clp:constrained-fact-ground-p fact)
+      (let ((store (run-store run)))
+        (map-live-entries (lambda (other)
+                            (when (run-ask run (covers-question store fact (entry-fact other)))
+                              (push other covered)))
+                          (table-log table))))
     (unless base
       (when (member relation (run-budgeted run) :test #'equal)
         (charge-step run))
       (incf (statistics-kept statistics)))
     (let ((new (push-entry table fact (funcall make-proof))))
-      ;; a ground fact covers itself only, and it was not there
-      (unless (clp:constrained-fact-ground-p fact)
-        (let ((store (run-store run)))
-          (map-live-entries (lambda (other)
-                              (when (and (not (eq other new))
-                                         (run-ask run (covers-question store fact (entry-fact other))))
-                                (kill-entry table other)
-                                (incf (statistics-subsumed statistics))))
-                            (table-log table))))
+      (dolist (other (nreverse covered))
+        (kill-entry table other)
+        (incf (statistics-subsumed statistics)))
       new)))
 
 (defun choice-proof (prepared choice fact added)
@@ -115,7 +122,8 @@ not counted as kept. Returns the entry, or NIL for a covered fact."
 
 (defun derive (run prepared choice)
   "One step of the rule of PREPARED for the complete CHOICE: the head under the constraints of the chosen facts
-and of the rule, made canonical, is derived unless they cannot hold."
+and of the rule, made canonical, is derived unless they cannot hold. A derived fact is held against the size
+limit before it is added."
   (let* ((bindings (choice-bindings choice))
          (head (sublis bindings (prepared-head prepared)))
          (added (sublis bindings (prepared-constraints prepared)))
@@ -127,6 +135,7 @@ and of the rule, made canonical, is derived unless they cannot hold."
                                 (values fact (not (eq status :budget))))))))
     (when fact
       (incf (statistics-derived (run-statistics run)))
+      (check-size run fact)
       (add-fact run fact (lambda () (choice-proof prepared choice fact added))))))
 
 (defun fire (run prepared range)
@@ -190,6 +199,7 @@ the evaluation where it is: the strata above are not evaluated and the model has
         (run nil))
     (block evaluation
       (setf run (make-run :model model :store store :budgeted budgeted :allowance budget
+                          :size-limit clp:*constraint-logic-size-limit*
                           :statistics statistics
                           :stop (lambda () (return-from evaluation))))
       (incf (statistics-rounds statistics))

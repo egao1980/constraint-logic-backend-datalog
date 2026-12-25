@@ -91,25 +91,31 @@ with a variable of a fact."
   (mapcar #'cdr (sort (copy-list indexed) #'< :key #'car)))
 
 (defun builtin-holds-p (form)
-  "Is the built-in FORM true? = and /= are EQUAL on constants; <, <=, > and >= hold only between two
-rationals. A built-in that is not ground is not true."
+  "Is the built-in FORM, a literal of RULE-BODY under bindings, true? Its operator is one of the CL symbols
+= /= < <= > >=, as RULE-BODY normalises it. The meaning is logic-protocol's, which exports no evaluator: = and
+/= are EQUAL on two constants of any kind; <, <=, > and >= hold between two rationals, by value, and between
+two strings, by STRING< and its kin (the codes of the characters, case-sensitive); a pair of any other kinds,
+a number and a string, symbols or keywords, is not ordered. A built-in that is not ground is not true."
   (destructuring-bind (operator a b) form
     (and (not (lp:logic-variable-p a))
          (not (lp:logic-variable-p b))
-         (let ((name (symbol-name operator)))
-           (flet ((compare (function)
-                    (and (rationalp a) (rationalp b) (funcall function a b))))
-             (cond ((string= name "=") (equal a b))
-                   ((string= name "/=") (not (equal a b)))
-                   ((string= name "<") (compare #'<))
-                   ((string= name "<=") (compare #'<=))
-                   ((string= name ">") (compare #'>))
-                   ((string= name ">=") (compare #'>=))
-                   (t nil)))))))
+         (flet ((ordered-p (numbers strings)
+                  (declare (type function numbers strings))
+                  (cond ((and (rationalp a) (rationalp b)) (funcall numbers a b))
+                        ((and (stringp a) (stringp b)) (and (funcall strings a b) t))
+                        (t nil))))
+           (ecase operator
+             (= (equal a b))
+             (/= (not (equal a b)))
+             (< (ordered-p #'< #'string<))
+             (<= (ordered-p #'<= #'string<=))
+             (> (ordered-p #'> #'string>))
+             (>= (ordered-p #'>= #'string>=)))))))
 
 (defun absent-p (model atom store ask)
   "Does the ground ATOM not hold in MODEL: does no fact cover it? A ground fact is found by its pattern;
-STORE is asked, through ASK, about the facts with variables only."
+STORE is asked, through ASK (a function of a question that returns the decided answer or does not return),
+about the facts with variables only."
   (declare (type function ask))
   (let ((table (model-table model (lp:atom-relation atom))))
     (cond ((null table) t)
@@ -146,16 +152,17 @@ pattern and the facts with variables."
 (defun map-choices (prepared choice model store ask range on-complete)
   "Enumerate, depth first over the plan of PREPARED, the choices that extend CHOICE over MODEL, and call
 ON-COMPLETE on each that satisfies every literal. RANGE, a function of a positive atom's number and its table,
-gives the positions of the log to choose from: start and end. ASK puts a question to STORE (see ASK-STORE).
-Returns the PLAN-STEP of the furthest literal that no choice got past, or NIL when none failed."
+gives the positions of the log to choose from: start and end. ASK, a function of a question (see
+CLP:CALL-DECIDING), returns the decided answer of STORE or does not return. Returns the PLAN-STEP of the
+furthest literal that no choice got past, furthest by its position in RULE-BODY and the first met of those,
+or NIL when none failed."
   (declare (type function ask range on-complete))
   (let ((furthest -1) (failed nil))
     (declare (type fixnum furthest))
-    (labels ((fail (position step)
-               (when (> position furthest)
-                 (setf furthest position failed step)))
-             (walk (steps position choice)
-               (declare (type fixnum position))
+    (labels ((fail (step)
+               (when (> (plan-step-index step) furthest)
+                 (setf furthest (plan-step-index step) failed step)))
+             (walk (steps choice)
                (if (null steps)
                    (funcall on-complete choice)
                    (let ((step (first steps))
@@ -171,14 +178,14 @@ Returns the PLAN-STEP of the furthest literal that no choice got past, or NIL wh
                                                 (let ((next (match-atom atom entry (plan-step-index step) choice)))
                                                   (when next
                                                     (setf matched t)
-                                                    (walk (rest steps) (1+ position) next))))
+                                                    (walk (rest steps) next))))
                                               table (sublis bindings atom) start end)))
                           (unless matched
-                            (fail position step))))
+                            (fail step))))
                        (:negation
                         (let ((atom (sublis bindings (plan-step-atom step))))
                           (if (and (lp:ground-atom-p atom) (absent-p model atom store ask))
-                              (walk (rest steps) (1+ position)
+                              (walk (rest steps)
                                     (make-choice :bindings bindings
                                                  :tied (choice-tied choice)
                                                  :premises (choice-premises choice)
@@ -186,11 +193,11 @@ Returns the PLAN-STEP of the furthest literal that no choice got past, or NIL wh
                                                  :negated (acons (plan-step-index step) atom
                                                                  (choice-negated choice))
                                                  :builtins (choice-builtins choice)))
-                              (fail position step))))
+                              (fail step))))
                        (:builtin
                         (let ((form (sublis bindings (plan-step-literal step))))
                           (if (builtin-holds-p form)
-                              (walk (rest steps) (1+ position)
+                              (walk (rest steps)
                                     (make-choice :bindings bindings
                                                  :tied (choice-tied choice)
                                                  :premises (choice-premises choice)
@@ -198,6 +205,6 @@ Returns the PLAN-STEP of the furthest literal that no choice got past, or NIL wh
                                                  :negated (choice-negated choice)
                                                  :builtins (acons (plan-step-index step) form
                                                                   (choice-builtins choice))))
-                              (fail position step)))))))))
-      (walk (prepared-plan prepared) 0 choice))
+                              (fail step)))))))))
+      (walk (prepared-plan prepared) choice))
     failed))

@@ -12,6 +12,7 @@ relation, and LIVE-P, false once a later fact covers it."
   (live-p t :type boolean))
 
 (defun make-log ()
+  "An empty log: an adjustable vector with a fill pointer, to which PUSH-ENTRY appends entries."
   (make-array 8 :adjustable t :fill-pointer 0))
 
 (defstruct (table (:copier nil) (:predicate nil))

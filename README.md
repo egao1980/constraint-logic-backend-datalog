@@ -21,6 +21,8 @@ The first backend of [`constraint-logic-protocol`](https://github.com/egao1980/c
 
 - `datalog-backend`: capabilities `(:negation :builtins :explain)`.
 - `(datalog-backend-statistics backend)` → `(:rounds n :derived n :kept n :subsumed n)` of its last evaluation.
+- Needs `constraint-logic-protocol` 0.1.1. An evaluation stops, incomplete, at the step budget (`:steps`), at a question the store leaves open (`:store`) and at a derived fact whose numbers are larger than `*constraint-logic-size-limit*` (`:size`); each is signalled as `constraint-logic-budget-exceeded` with `store-value` first. A stop leaves the model as it was: no fact of a stopped program covers another.
+- `why-not` tries the literals in the order of the rule's body with the head's variables bound by the atom, says `:incomplete` when the rule would derive the atom from what a stopped evaluation derived, and returns NIL, NIL when the store leaves a question it needs open.
 
 ## Tests
 
