@@ -1,0 +1,10 @@
+cl-repo.lock
+.cl-repository/
+.team-solve/*
+!.team-solve/task.md
+.qlot/
+*.fasl
+*.dx64fsl
+*.lx64fsl
+*.wx64fsl
+.DS_Store
