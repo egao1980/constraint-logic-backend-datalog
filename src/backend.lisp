@@ -22,6 +22,13 @@ from the model because a later one covers them. All zero before the first evalua
           :kept (statistics-kept statistics)
           :subsumed (statistics-subsumed statistics))))
 
+(defun datalog-backend-update-statistics (backend)
+  "(:mode m :retracted n) of BACKEND's last evaluation. :mode is :incremental when the evaluation was an
+update that started from the model before it, :from-nothing otherwise; :retracted is the number of facts of
+the model before that an incremental update removed, 0 from nothing. CL1 contract; not built yet."
+  (declare (ignore backend))
+  (error "constraint-logic-backend-datalog: not implemented: ~(~A~)" 'datalog-backend-update-statistics))
+
 (defmethod clp:backend-capabilities ((backend datalog-backend))
   (list :negation :builtins :explain))
 

@@ -31,6 +31,7 @@
   :components ((:file "package")
                (:file "backend")
                (:file "review")
+               (:file "update")
                (:file "main"))
   :perform (test-op (o c)
                     (unless (symbol-call :constraint-logic-backend-datalog/tests :run-with-datalog)
