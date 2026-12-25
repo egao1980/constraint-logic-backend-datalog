@@ -94,7 +94,7 @@ backend, the store or the evaluation that made it."))
     entry))
 
 (defun kill-entry (table entry)
-  "ENTRY of TABLE is covered by another fact: it is no fact of the model any more."
+  "ENTRY of TABLE is covered by another fact, or given up by a stopped update: it is no fact of the model any more."
   (setf (entry-live-p entry) nil)
   (let ((fact (entry-fact entry)))
     (when (clp:constrained-fact-ground-p fact)

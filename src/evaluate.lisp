@@ -26,7 +26,7 @@ arguments that leaves the evaluation and does not return."
   (steps 0 :type (integer 0))
   (size-limit nil :type (or null (integer 0)))
   (statistics nil :type statistics :read-only t)
-  (stop nil :type function :read-only t))
+  (stop nil :type function))
 
 (defun run-ask (run question)
   "The decided answer of the store of RUN to QUESTION, through CLP:CALL-DECIDING: an undecided answer that

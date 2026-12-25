@@ -25,7 +25,7 @@
 are the retracted base facts with variables, RETRACTED-GROUND the patterns of the ground ones. VERDICTS: proof ->
 :STANDS or :FALLS. HOLDING: ground atom, negated in a proof -> whether it holds now. LOST: relation -> the facts
 of the model before that were not taken over. TAKEN-OVER: relation -> T once its facts were taken over. PRESENT: the
-fact objects taken over, and the asserted ones that were added."
+fact objects taken over, and the base facts that were added or found covered."
   (run nil :type run :read-only t)
   (before nil :type model :read-only t)
   (retracted '() :type list :read-only t)
@@ -202,7 +202,8 @@ that lost a fact: a lost fact may have covered them."
         (when (and (not (gethash fact (change-present change)))
                    (member (fact-relation fact) stratum :test #'equal)
                    (lost-facts change (fact-relation fact)))
-          (add-base-fact run fact))))))
+          (add-base-fact run fact)
+          (setf (gethash fact (change-present change)) t))))))
 
 (defun bind-by-fact (atom fact)
   "What the atoms of the shape of ATOM, a head or a negated atom of a rule, that FACT covers have in common: the
@@ -272,40 +273,80 @@ strata below too: these rules have not seen it."
                (incf (statistics-rounds (run-statistics run))))
           while (advance model))))
 
-(defun apart-from-all-p (table fact box)
-  "Do the boxes show, without the store, that no fact of TABLE covers FACT, whose box is BOX, and that FACT covers
-none?"
-  (let ((ground-p (clp:constrained-fact-ground-p fact)))
-    (when (and ground-p (ground-entry table (clp:constrained-fact-pattern fact)))
-      (return-from apart-from-all-p nil))
-    (map-live-entries (lambda (entry)
-                        (unless (and (cannot-cover-p (entry-box entry) box)
-                                     (or ground-p (cannot-cover-p box (entry-box entry))))
-                          (return-from apart-from-all-p nil)))
-                      (if ground-p (table-open table) (table-log table)))
-    t))
+(defun base-facts-left (change base-facts asserted)
+  "Those of BASE-FACTS, in order, that a stopped update did not get to: the ASSERTED ones it did not add, and the
+others of a relation whose facts were not taken over or that lost a fact, which may have covered them. Any other
+is in the model, or a fact taken over covers it."
+  (let ((not-added (make-hash-table :test 'eq))
+        (present (change-present change)))
+    (dolist (fact asserted)
+      (unless (gethash fact present)
+        (setf (gethash fact not-added) t)))
+    (remove-if-not (lambda (fact)
+                     (let ((relation (fact-relation fact)))
+                       (or (gethash fact not-added)
+                           (and (not (gethash fact present))
+                                (or (not (gethash relation (change-taken-over change)))
+                                    (lost-facts change relation))))))
+                   base-facts)))
 
-(defun add-what-is-left (change base-facts)
-  "After a stop: an evaluation from nothing has the base facts of every relation before it derives, so give the new
-model those it lacks, the facts taken over first. The store is not asked any more: a fact is added when it is
-apart from all that is there, and left out otherwise."
-  (let ((model (change-model change)))
-    (loop for relation being the hash-keys of (model-tables (change-before change))
-            using (hash-value table)
-          unless (gethash relation (change-taken-over change))
-            do (let ((leaves '()))
-                 (map-live-entries (lambda (entry)
-                                     (when (and (null (clp:proof-rule (entry-proof entry)))
-                                                (not (retracted-p change (entry-fact entry))))
-                                       (push entry leaves)))
-                                   (table-log table))
-                 (take-over change relation (nreverse leaves))))
-    (dolist (fact base-facts)
-      (unless (gethash fact (change-present change))
-        (let ((table (ensure-table model (fact-relation fact)))
-              (box (fact-box fact)))
-          (when (apart-from-all-p table fact box)
-            (push-entry table fact (base-fact-proof fact) box)))))))
+(defun take-over-leaves (change)
+  "Take over, of each relation the update did not get to, the base facts that are not retracted."
+  (loop for relation being the hash-keys of (model-tables (change-before change))
+          using (hash-value table)
+        unless (gethash relation (change-taken-over change))
+          do (let ((leaves '()))
+               (map-live-entries (lambda (entry)
+                                   (when (and (null (clp:proof-rule (entry-proof entry)))
+                                              (not (retracted-p change (entry-fact entry))))
+                                     (push entry leaves)))
+                                 (table-log table))
+               (take-over change relation (nreverse leaves)))))
+
+(defun give-up-derived (model stratum)
+  "Remove the derived facts of the relations of STRATUM from MODEL. True when there was one."
+  (let ((given-up-p nil))
+    (dolist (relation stratum given-up-p)
+      (let ((table (model-table model relation)))
+        (when table
+          (map-live-entries (lambda (entry)
+                              (when (clp:proof-rule (entry-proof entry))
+                                (setf given-up-p t)
+                                (kill-entry table entry)))
+                            (table-log table)))))))
+
+(defun facts-not-live (model stratum facts)
+  "Those of FACTS, in order, that are of a relation of STRATUM and are not the fact of a live entry of MODEL."
+  (let ((live (make-hash-table :test 'eq)))
+    (dolist (relation stratum)
+      (let ((table (model-table model relation)))
+        (when table
+          (map-live-entries (lambda (entry) (setf (gethash (entry-fact entry) live) t))
+                            (table-log table)))))
+    (remove-if-not (lambda (fact)
+                     (and (member (fact-relation fact) stratum :test #'equal)
+                          (not (gethash fact live))))
+                   facts)))
+
+(defun add-what-is-left (change strata base-facts asserted)
+  "After a stop: an evaluation from nothing loads the base facts before it derives, so give the new model those of
+BASE-FACTS it lacks. The store is asked as for any base fact. When it leaves a question open and nobody answers,
+the derived facts of that stratum are given up, so that a base fact is held against base facts only, as at the
+start of an evaluation; nothing above rests on them, for the strata above the stop have only base facts. A base
+fact is left out only when it stays open whether it and another base fact cover each other."
+  (let* ((run (change-run change))
+         (model (run-model run))
+         (left (base-facts-left change base-facts asserted)))
+    (flet ((placed-p (fact)
+             (block placing
+               (setf (run-stop run) (lambda () (return-from placing nil)))
+               (add-base-fact run fact)
+               t)))
+      (take-over-leaves change)
+      (dolist (stratum strata)
+        (let ((open (remove-if #'placed-p (facts-not-live model stratum left))))
+          (when (and open (give-up-derived model stratum))
+            (mapc #'placed-p (facts-not-live model stratum base-facts))))))))
 
 (defun added-fact-p (table fact)
   "Did the evaluation add a fact equal to FACT to TABLE, and is it live?"
@@ -355,14 +396,14 @@ that no rule mentions."
 (defun evaluate-change (before rules base-facts store asserted retracted budget budgeted statistics)
   "Evaluate the write that took the base facts RETRACTED and added ASSERTED, from the complete model BEFORE of the
 checked RULES, which is not changed. BASE-FACTS are the canonical base facts after the write. The steps are those
-of this write. The values are those of EVALUATE. The model of an update stopped at a budget can lack base facts,
-which EVALUATE loads before it derives: the base facts the update had not reached, those of the strata above among
-them, are there as far as the bounds show, without the store, that they are apart from the facts there; a base fact
-that would need a question to the store is left out."
+of this write. The values are those of EVALUATE. An update stopped at a budget has the base facts an evaluation
+stopped there has, see ADD-WHAT-IS-LEFT: every one is in the model, or a fact of the model covers it, unless the
+store leaves open whether it and another base fact cover each other."
   (check-type budget (integer 0))
   (let* ((model (make-instance 'model))
          (prepared (mapcar #'prepare-rule rules))
          (negated (negated-relations prepared))
+         (strata (update-strata rules before base-facts))
          (retracted-ground (make-hash-table :test 'equal))
          (complete-p nil)
          (run nil)
@@ -379,7 +420,7 @@ that would need a question to the store is left out."
                                 :retracted (remove-if #'clp:constrained-fact-ground-p retracted)
                                 :retracted-ground retracted-ground))
       (incf (statistics-rounds statistics))
-      (dolist (stratum (update-strata rules before base-facts))
+      (dolist (stratum strata)
         (let ((rules-here (stratum-rules prepared stratum)))
           (take-over-stratum change stratum negated)
           (add-base-facts change stratum base-facts asserted)
@@ -388,7 +429,7 @@ that would need a question to the store is left out."
             (run-rounds change rules-here))))
       (setf complete-p t))
     (unless complete-p
-      (add-what-is-left change base-facts))
+      (add-what-is-left change strata base-facts asserted))
     (finish-model model before)
     (setf (statistics-retracted statistics) (count-retracted before model))
     (values model complete-p (run-steps run))))
