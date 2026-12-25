@@ -112,30 +112,56 @@ a number and a string, symbols or keywords, is not ordered. A built-in that is n
              (> (ordered-p #'> #'string>))
              (>= (ordered-p #'>= #'string>=)))))))
 
-(defun absent-p (model atom store ask)
+(defun absent-p (model atom store ask &key (start 0))
   "Does the ground ATOM not hold in MODEL: does no fact cover it? A ground fact is found by its pattern;
 STORE is asked, through ASK (a function of a question that returns the decided answer or does not return),
-about the facts with variables only."
-  (declare (type function ask))
+about the facts with variables only, and not about those whose box shows that they do not cover ATOM. Facts with
+variables below the position START of the log are not looked at."
+  (declare (type function ask) (type fixnum start))
   (let ((table (model-table model (lp:atom-relation atom))))
     (cond ((null table) t)
           ((ground-entry table atom) nil)
+          ((zerop (fill-pointer (table-open table))) t)
           (t
-           (let ((specific nil))
+           (let* ((specific (clp:make-constrained-fact atom '()))
+                  (box (fact-box specific)))
              (map-live-entries
               (lambda (entry)
-                (unless specific
-                  (setf specific (clp:make-constrained-fact atom '())))
-                (when (funcall ask (lambda (budget)
-                                     (clp:fact-covers-p (entry-fact entry) specific :store store :budget budget)))
+                (when (and (<= start (entry-index entry))
+                           (not (cannot-cover-p (entry-box entry) box))
+                           (funcall ask (lambda (budget)
+                                          (clp:fact-covers-p (entry-fact entry) specific
+                                                             :store store :budget budget))))
                   (return-from absent-p nil)))
               (table-open table))
              t)))))
 
+(defparameter *scan-limit* 8
+  "The longest range of a log that a join reads whole when an index could shorten it.")
+
+(defun indexed-candidates (table instance)
+  "The entries of TABLE that can agree with a constant of INSTANCE, as two logs: those with that constant at its
+position and those with a variable there. The constant with the fewest is taken. NIL and NIL when INSTANCE has no
+constant, or TABLE no index."
+  (let ((constants nil) (variables nil) (fewest 0))
+    (declare (type fixnum fewest))
+    (loop for argument in (lp:atom-args instance)
+          for position of-type fixnum from 0
+          unless (lp:logic-variable-p argument)
+            do (let ((index (table-index table position)))
+                 (when index
+                   (let* ((same (gethash argument (argument-index-constants index)))
+                          (open (argument-index-variables index))
+                          (count (+ (if same (fill-pointer same) 0) (fill-pointer open))))
+                     (when (or (null variables) (< count fewest))
+                       (setf constants (or same (make-log)) variables open fewest count))))))
+    (values constants variables)))
+
 (defun map-candidates (function table instance start end)
   "Call FUNCTION on the live entries of TABLE at the positions from START below END of its log that can agree
-with INSTANCE, a body atom under the bindings: all of them, or, for a ground INSTANCE, the ground fact of that
-pattern and the facts with variables."
+with INSTANCE, a body atom under the bindings, in the order of the log: for a ground INSTANCE the ground fact of
+that pattern and the facts with variables; else those that agree with one constant of it, found by an index, or
+all of them."
   (declare (type function function) (type fixnum start end))
   (flet ((in-range-p (entry)
            (and (<= start (entry-index entry)) (< (entry-index entry) end))))
@@ -147,7 +173,13 @@ pattern and the facts with variables."
                               (when (in-range-p entry)
                                 (funcall function entry)))
                             (table-open table)))
-        (map-live-entries function (table-log table) :start start :end end))))
+        (multiple-value-bind (constants variables)
+            (if (<= (- end start) *scan-limit*)
+                (values nil nil)
+                (indexed-candidates table instance))
+          (if constants
+              (map-merged-entries function constants variables start end)
+              (map-live-entries function (table-log table) :start start :end end))))))
 
 (defun map-choices (prepared choice model store ask range on-complete)
   "Enumerate, depth first over the plan of PREPARED, the choices that extend CHOICE over MODEL, and call
