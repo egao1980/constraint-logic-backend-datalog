@@ -85,6 +85,8 @@
 (deftest the-panels-plus-one-slot
   ;; from nothing the panels take 16 derivations and 22 questions to the store, and with the slot mid 39
   ;; and 56. The slot adds two fits facts; a derivation that uses neither was made before: at most 23 are new.
+  ;; The incremental prototype of the contract made 23 derivations in 2 rounds and asked the store 34
+  ;; questions for the write; the bound leaves 10 over that and stays below the 56 from nothing.
   (let* ((backend (backend))
          (store (conformance:make-counting-store))
          (program (make-program :backend backend :store store :rules *panel-rules* :facts *panel-facts*))
@@ -94,7 +96,7 @@
     (ok (eql (statistic backend :kept) 2))
     (ok (<= 2 (statistic backend :derived) 23))
     (ok (eql (statistic backend :subsumed) 0))
-    (ok (< (- (conformance:counting-store-calls store) before) 56))
+    (ok (<= (- (conformance:counting-store-calls store) before) 44))
     (ok (= 17 (length (program-facts program))))
     (ok (eq t (holds-p program '(fits main mid 500))))))
 
@@ -145,10 +147,10 @@
 
 (deftest statistics-of-a-retraction
   ;; Two components: the chain of 12 edges and the two edges from 20 to 22. Retracting (edge 21 22) removes
-  ;; it and two paths; nothing of the chain rests on it. How the backend evaluates a retraction is its own
-  ;; choice, and the statistics say which it took:
-  ;;   :incremental   the three facts are counted as retracted and the chain is not derived again;
-  ;;   :from-nothing  the counts are those of the evaluation from nothing, 79 derivations.
+  ;; it and two paths; nothing of the chain rests on it. A retraction on a complete program is incremental:
+  ;; the three facts are counted as retracted, nothing new is kept and the chain is not derived again (79
+  ;; derivations from nothing; the incremental prototype of the contract made 0, the bound is 6: at most
+  ;; one more look at each removed fact under each of the two rules). The store is not asked.
   (let* ((backend (backend))
          (store (conformance:make-counting-store))
          (program (make-program :backend backend :store store :rules *closure-rules*
@@ -157,17 +159,30 @@
     (ok (= 3 (length (delta-removed delta))))
     (ok (null (delta-added delta)))
     (ok (= 92 (length (program-facts program))))
-    (ok (member (update-statistic backend :mode) '(:incremental :from-nothing)))
-    (case (update-statistic backend :mode)
-      (:incremental
-       (ok (eql (update-statistic backend :retracted) 3))
-       (ok (<= (statistic backend :derived) 6))
-       (ok (<= (statistic backend :kept) (statistic backend :derived))))
-      (:from-nothing
-       (ok (eql (update-statistic backend :retracted) 0))
-       (ok (eql (statistic backend :derived) 79))
-       (ok (eql (statistic backend :kept) 79))))
-    (ok (zerop (conformance:counting-store-calls store)))))
+    (ok (equal (datalog-backend-update-statistics backend) '(:mode :incremental :retracted 3)))
+    (ok (<= (statistic backend :derived) 6))
+    (ok (eql (statistic backend :kept) 0))
+    (ok (eql (statistic backend :subsumed) 0))
+    (ok (zerop (conformance:counting-store-calls store))))
+  ;; a retraction in the middle of the chain removes 43 facts and derives none again
+  (let* ((backend (backend))
+         (program (make-program :backend backend :store (exact-store) :rules *closure-rules* :facts (chain 12))))
+    (update program :retract '((edge 6 7)))
+    (ok (= 47 (length (program-facts program))))
+    (ok (equal (datalog-backend-update-statistics backend) '(:mode :incremental :retracted 43)))
+    (ok (eql (statistic backend :kept) 0))
+    (ok (< (statistic backend :derived) 36)))
+  ;; a retraction that leaves another derivation: (path 1 4) is derived again, once, and (edge 2 4) and
+  ;; (path 2 4) are gone. From nothing the three edges left take 5 derivations.
+  (let* ((backend (backend))
+         (program (make-program :backend backend :store (exact-store) :rules *closure-rules*
+                                :facts '((edge 1 2) (edge 1 3) (edge 2 4) (edge 3 4)))))
+    (update program :retract '((edge 2 4)))
+    (ok (= 7 (length (program-facts program))))
+    (ok (eq t (holds-p program '(path 1 4))))
+    (ok (equal (datalog-backend-update-statistics backend) '(:mode :incremental :retracted 2)))
+    (ok (<= (statistic backend :kept) 1))
+    (ok (<= (statistic backend :derived) 2))))
 
 (deftest update-statistics-are-of-the-last-evaluation
   (let* ((backend (backend))
