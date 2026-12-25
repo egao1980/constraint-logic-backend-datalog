@@ -36,7 +36,7 @@
   (ok (subtypep 'datalog-backend 'constraint-logic-backend)))
 
 (deftest datalog-backend-capabilities
-  (ok (equal (backend-capabilities (backend)) '(:negation :builtins :explain))))
+  (ok (equal (backend-capabilities (backend)) '(:negation :builtins :explain :incremental))))
 
 (deftest loading-the-system-sets-the-default-backend
   ;; nothing in these tests binds it globally: it is what the load left
