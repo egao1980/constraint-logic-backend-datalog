@@ -125,7 +125,7 @@ variables below the position START of the log are not looked at."
           (t
            (let* ((specific (clp:make-constrained-fact atom '()))
                   (box (fact-box specific)))
-             (map-live-entries
+             (map-open-entries
               (lambda (entry)
                 (when (and (<= start (entry-index entry))
                            (not (cannot-cover-p (entry-box entry) box))
@@ -133,7 +133,7 @@ variables below the position START of the log are not looked at."
                                           (clp:fact-covers-p (entry-fact entry) specific
                                                              :store store :budget budget))))
                   (return-from absent-p nil)))
-              (table-open table))
+              table)
              t)))))
 
 (defparameter *scan-limit* 8
@@ -157,29 +157,49 @@ constant, or TABLE no index."
                        (setf constants (or same (make-log)) variables open fewest count))))))
     (values constants variables)))
 
+(defun map-candidates-in-model-order (function table instance)
+  "Call FUNCTION on the entries of TABLE, of a finished model, that can agree with INSTANCE, a body atom under the
+bindings, in the order of the model: for a ground INSTANCE the ground fact of that pattern, at its place among the
+facts with variables; else all of them."
+  (declare (type function function))
+  (if (lp:ground-atom-p instance)
+      (let ((ground (ground-entry table instance)))
+        (dolist (entry (table-sorted-open table))
+          (when (and ground (clp:constrained-fact< (entry-fact ground) (entry-fact entry)))
+            (funcall function (shiftf ground nil)))
+          (funcall function entry))
+        (when ground
+          (funcall function ground)))
+      (mapc function (table-sorted table)))
+  nil)
+
 (defun map-candidates (function table instance start end)
   "Call FUNCTION on the live entries of TABLE at the positions from START below END of its log that can agree
 with INSTANCE, a body atom under the bindings, in the order of the log: for a ground INSTANCE the ground fact of
 that pattern and the facts with variables; else those that agree with one constant of it, found by an index, or
-all of them."
+all of them. A finished model is read whole and in its own order, which does not depend on the writes that led to
+it: see MAP-CANDIDATES-IN-MODEL-ORDER."
   (declare (type function function) (type fixnum start end))
   (flet ((in-range-p (entry)
            (and (<= start (entry-index entry)) (< (entry-index entry) end))))
-    (if (lp:ground-atom-p instance)
-        (let ((entry (ground-entry table instance)))
-          (when (and entry (in-range-p entry))
-            (funcall function entry))
-          (map-live-entries (lambda (entry)
-                              (when (in-range-p entry)
-                                (funcall function entry)))
-                            (table-open table)))
-        (multiple-value-bind (constants variables)
-            (if (<= (- end start) *scan-limit*)
-                (values nil nil)
-                (indexed-candidates table instance))
-          (if constants
-              (map-merged-entries function constants variables start end)
-              (map-live-entries function (table-log table) :start start :end end))))))
+    (cond ((table-finished-p table)
+           (map-candidates-in-model-order function table instance))
+          ((lp:ground-atom-p instance)
+           (let ((entry (ground-entry table instance)))
+             (when (and entry (in-range-p entry))
+               (funcall function entry))
+             (map-live-entries (lambda (entry)
+                                 (when (in-range-p entry)
+                                   (funcall function entry)))
+                               (table-open table))))
+          (t
+           (multiple-value-bind (constants variables)
+               (if (<= (- end start) *scan-limit*)
+                   (values nil nil)
+                   (indexed-candidates table instance))
+             (if constants
+                 (map-merged-entries function constants variables start end)
+                 (map-live-entries function (table-log table) :start start :end end)))))))
 
 (defun map-choices (prepared choice model store ask range on-complete)
   "Enumerate, depth first over the plan of PREPARED, the choices that extend CHOICE over MODEL, and call

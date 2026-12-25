@@ -29,7 +29,8 @@ ARGUMENT-INDEX) ...), made when a join first asks for the position; :NONE once t
 reading a model does not change it. During an evaluation LOG[0, OLD) are the facts older than the last round,
 LOG[OLD, NEW) those the last round kept, and what lies beyond NEW is being kept by the round that runs.
 LOG[0, MARK) are the facts an update took over from the model before; from nothing MARK is 0. SORTED: the live
-facts by CONSTRAINED-FACT<, set when the evaluation ends."
+entries by CONSTRAINED-FACT< of their facts, SORTED-OPEN: those of them whose fact has variables; both set when
+the evaluation ends. The order of LOG depends on the writes that led to the model, that of SORTED does not."
   (log (make-log) :type vector :read-only t)
   (open (make-log) :type vector :read-only t)
   (ground (make-hash-table :test 'equal) :type hash-table :read-only t)
@@ -37,7 +38,8 @@ facts by CONSTRAINED-FACT<, set when the evaluation ends."
   (old 0 :type fixnum)
   (new 0 :type fixnum)
   (mark 0 :type fixnum)
-  (sorted '() :type list))
+  (sorted '() :type list)
+  (sorted-open '() :type list))
 
 (defclass model ()
   ((tables :initform (make-hash-table :test 'equal) :reader model-tables
@@ -45,7 +47,8 @@ facts by CONSTRAINED-FACT<, set when the evaluation ends."
    (proofs :initform (make-hash-table :test 'eq) :reader model-proofs
            :documentation "Fact object -> its proof, for the live facts. Filled when the evaluation ends.")
    (sorted :initform '() :accessor model-sorted
-           :documentation "The live facts of every relation by CONSTRAINED-FACT<. Set when the evaluation ends."))
+           :documentation "The live entries of every relation by CONSTRAINED-FACT< of their facts. Set when the
+evaluation ends."))
   (:documentation "What BACKEND-EVALUATE returns: the facts and the proof of each. It holds nothing of the
 backend, the store or the evaluation that made it."))
 
@@ -153,19 +156,34 @@ is START or more and below END, in the order of the log."
   "Did the evaluation add an entry to TABLE, beyond those an update took over?"
   (< (table-mark table) (fill-pointer (table-log table))))
 
+(defun table-finished-p (table)
+  "Did the evaluation that made TABLE end? Then its SORTED and SORTED-OPEN are set."
+  (eq (table-indexes table) :none))
+
+(defun map-open-entries (function table)
+  "Call FUNCTION on each live entry of TABLE whose fact has variables: in the order of the model when the
+evaluation ended, in that of the log before."
+  (declare (type function function))
+  (if (table-finished-p table)
+      (mapc function (table-sorted-open table))
+      (map-live-entries function (table-open table)))
+  nil)
+
 (defun finish-model (model &optional before)
-  "Sort the live facts of MODEL and index their proofs. Called once, when the evaluation ends or stops. BEFORE is
-the model an update started from: the facts taken over from it keep its order, so only those added are sorted."
+  "Sort the live entries of MODEL and index their proofs. Called once, when the evaluation ends or stops. BEFORE
+is the model an update started from: the facts taken over from it keep its order, so only those added are sorted."
   (let ((all-added '())
+        ;; a fact taken over -> its entry in MODEL
         (taken-over (make-hash-table :test 'eq)))
     (flet ((in-order (sorted-before added)
              ;; MERGE destroys its lists: both are fresh, SORTED-BEFORE is only read
              (merge 'list
-                    (loop for fact in sorted-before
-                          when (gethash fact taken-over)
-                            collect fact)
-                    (sort added #'clp:constrained-fact<)
-                    #'clp:constrained-fact<)))
+                    (loop for entry-before in sorted-before
+                          for entry = (gethash (entry-fact entry-before) taken-over)
+                          when entry
+                            collect entry)
+                    (sort added #'clp:constrained-fact< :key #'entry-fact)
+                    #'clp:constrained-fact< :key #'entry-fact)))
       (maphash (lambda (relation table)
                  (let ((added '())
                        (table-before (and before (model-table before relation))))
@@ -173,23 +191,27 @@ the model an update started from: the facts taken over from it keep its order, s
                                        (let ((fact (entry-fact entry)))
                                          (setf (gethash fact (model-proofs model)) (entry-proof entry))
                                          (if (< (entry-index entry) (table-mark table))
-                                             (setf (gethash fact taken-over) t)
-                                             (push fact added))))
+                                             (setf (gethash fact taken-over) entry)
+                                             (push entry added))))
                                      (table-log table))
                    (setf all-added (append added all-added)
                          (table-indexes table) :none
                          (table-sorted table) (in-order (and table-before (table-sorted table-before))
-                                                        (copy-list added)))))
+                                                        (copy-list added)))
+                   (unless (zerop (fill-pointer (table-open table)))
+                     (setf (table-sorted-open table)
+                           (remove-if #'clp:constrained-fact-ground-p (table-sorted table) :key #'entry-fact)))))
                (model-tables model))
       (setf (model-sorted model) (in-order (and before (model-sorted before)) all-added)))
     model))
 
 (defun model-facts (model &optional (relation nil relation-p))
   "The facts of MODEL, of RELATION when given, sorted by CONSTRAINED-FACT<. A fresh list."
-  (copy-list (if relation-p
-                 (let ((table (model-table model relation)))
-                   (and table (table-sorted table)))
-                 (model-sorted model))))
+  (mapcar #'entry-fact
+          (if relation-p
+              (let ((table (model-table model relation)))
+                (and table (table-sorted table)))
+              (model-sorted model))))
 
 (defun model-proof (model fact)
   "The proof recorded for FACT, a fact of MODEL (the object, or one equal to it up to names), or NIL."

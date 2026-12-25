@@ -363,10 +363,11 @@ fact is left out only when it stays open whether it and another base fact cover 
 (defun count-retracted (before after)
   "The number of facts of the model BEFORE that AFTER, the finished model of an update from it, has not. A fact
 taken over is the same object in both; any other is there when an equal one was added."
-  (count-if-not (lambda (fact)
-                  (or (gethash fact (model-proofs after))
-                      (let ((table (model-table after (fact-relation fact))))
-                        (and table (added-fact-p table fact)))))
+  (count-if-not (lambda (entry)
+                  (let ((fact (entry-fact entry)))
+                    (or (gethash fact (model-proofs after))
+                        (let ((table (model-table after (fact-relation fact))))
+                          (and table (added-fact-p table fact))))))
                 (model-sorted before)))
 
 (defun update-strata (rules before base-facts)

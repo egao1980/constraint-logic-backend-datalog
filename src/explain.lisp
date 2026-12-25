@@ -52,10 +52,11 @@ it, and not at all when there is no constraint."
   "The reason why the checked RULE does not derive the ground ATOM over MODEL, or NIL when its head does not
 agree with ATOM. The literals are tried in the order of RULE-BODY with the head's variables bound by ATOM (a
 test whose variables are not bound where it stands is tried at the first later place where they are, and keeps
-its own index). A choice that satisfies every literal and whose constraints can hold makes the reason
-:INCOMPLETE: the rule would derive ATOM from the facts of MODEL, which an evaluation that stopped did not get
-to. :CONSTRAINTS is given only when the constraints of every complete choice cannot hold, with the core of the
-first. ASK: see MAP-CHOICES."
+its own index), and for each the facts in the order of the model (CONSTRAINED-FACT<), so the reason depends on the
+rules and the facts of MODEL and not on the writes that led to them. A choice that satisfies every literal and
+whose constraints can hold makes the reason :INCOMPLETE: the rule would derive ATOM from the facts of MODEL, which
+an evaluation that stopped did not get to. :CONSTRAINTS is given only when the constraints of every complete choice
+cannot hold, with the core of the first. ASK: see MAP-CHOICES."
   (declare (type function ask))
   (multiple-value-bind (bindings agree-p) (match-head (clp:rule-head rule) atom)
     (unless agree-p
