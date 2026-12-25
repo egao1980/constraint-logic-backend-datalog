@@ -137,11 +137,15 @@
                                 :facts '((edge 1 2) (edge 2 3) (edge 3 4)))))
     (ok (eql (statistic backend :kept) 6))
     (retract-fact program '(edge 3 4))
-    (ok (eql (statistic backend :kept) 3))
-    (ok (eql (statistic backend :derived) 3))
+    ;; 0.2.0: the counts are of the write's own work. The retraction removes (edge 3 4) and the three paths
+    ;; to 4 and brings nothing back. From nothing the remaining program takes 3 derivations and keeps 3; the
+    ;; incremental prototype of the contract counted :rounds 0 :derived 0 :kept 0 :subsumed 0, :retracted 4.
+    (ok (eql (statistic backend :kept) 0))
+    (ok (< (statistic backend :derived) 3))
+    (ok (= 5 (length (program-facts program))))
     ;; a write that is refused evaluates nothing
     (ok (signals (assert-fact program '(edge ?x 9) :where '((>= ?x 1) (<= ?x 0))) 'constraint-logic-syntax-error))
-    (ok (eql (statistic backend :kept) 3))))
+    (ok (eql (statistic backend :kept) 0))))
 
 (deftest two-backends-do-not-share-statistics
   (let ((a (backend)) (b (backend)))
