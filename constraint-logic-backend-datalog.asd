@@ -10,6 +10,11 @@
   :serial t
   :pathname "src"
   :components ((:file "package")
+               (:file "rules")
+               (:file "model")
+               (:file "choices")
+               (:file "evaluate")
+               (:file "explain")
                (:file "backend"))
   :in-order-to ((test-op (test-op "constraint-logic-backend-datalog/tests"))))
 

@@ -4,37 +4,44 @@
 ;;; cl-stack, and tests/. Everything below that has behaviour is a stub.
 
 (defclass datalog-backend (clp:constraint-logic-backend)
-  ()
+  ((statistics :initform (make-statistics) :type statistics :accessor backend-statistics
+               :documentation "The counts of the last evaluation this backend began; all zero before the first."))
   (:documentation "Bottom-up evaluation stratum by stratum, firing a rule only for choices that use a fact new
 in the last round (semi-naive), with covering by one fact in both directions and a step budget on the
-budgeted relations."))
-
-(defun not-implemented (name)
-  (error "constraint-logic-backend-datalog: not implemented: ~(~A~)" name))
+budgeted relations. A model it returns is self-contained; the backend keeps the counts of its last evaluation
+only."))
 
 (defun datalog-backend-statistics (backend)
-  "(:rounds n :derived n :kept n :subsumed n) of BACKEND's last evaluation."
-  (declare (ignorable backend))
-  (not-implemented 'datalog-backend-statistics))
+  "(:rounds n :derived n :kept n :subsumed n) of BACKEND's last evaluation: the rounds run, the heads derived
+(one for each choice of facts whose constraints can hold), those that entered the model, and the facts removed
+from the model because a later one covers them. All zero before the first evaluation."
+  (check-type backend datalog-backend)
+  (let ((statistics (backend-statistics backend)))
+    (list :rounds (statistics-rounds statistics)
+          :derived (statistics-derived statistics)
+          :kept (statistics-kept statistics)
+          :subsumed (statistics-subsumed statistics))))
 
 (defmethod clp:backend-capabilities ((backend datalog-backend))
-  (not-implemented 'backend-capabilities))
+  (list :negation :builtins :explain))
 
 (defmethod clp:backend-evaluate ((backend datalog-backend) rules base-facts store &key budget budgeted)
-  (declare (ignorable rules base-facts store budget budgeted))
-  (not-implemented 'backend-evaluate))
+  (check-type budget (integer 0))
+  (let ((statistics (make-statistics)))
+    (setf (backend-statistics backend) statistics)
+    (evaluate rules base-facts store budget budgeted statistics)))
 
-(defmethod clp:backend-facts ((backend datalog-backend) model &key relation)
-  (declare (ignorable model relation))
-  (not-implemented 'backend-facts))
+(defmethod clp:backend-facts ((backend datalog-backend) (model model) &key (relation nil relation-p))
+  (if relation-p
+      (model-facts model relation)
+      (model-facts model)))
 
-(defmethod clp:backend-explain ((backend datalog-backend) model fact)
-  (declare (ignorable model fact))
-  (not-implemented 'backend-explain))
+(defmethod clp:backend-explain ((backend datalog-backend) (model model) fact)
+  (model-proof model fact))
 
-(defmethod clp:backend-why-not ((backend datalog-backend) model rules atom store)
-  (declare (ignorable model rules atom store))
-  (not-implemented 'backend-why-not))
+(defmethod clp:backend-why-not ((backend datalog-backend) (model model) rules atom store)
+  (why-not model rules atom store))
 
-;;; Not here yet: loading this system sets CLP:*CONSTRAINT-LOGIC-BACKEND* to a DATALOG-BACKEND when it is
-;;; NIL.
+;;; Loading this system gives the protocol its default backend, unless it has one.
+(unless clp:*constraint-logic-backend*
+  (setf clp:*constraint-logic-backend* (make-instance 'datalog-backend)))
