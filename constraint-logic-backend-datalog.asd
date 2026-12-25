@@ -34,6 +34,7 @@
                (:file "backend")
                (:file "review")
                (:file "update")
+               (:file "review-cl1")
                (:file "main"))
   :perform (test-op (o c)
                     (unless (symbol-call :constraint-logic-backend-datalog/tests :run-with-datalog)
