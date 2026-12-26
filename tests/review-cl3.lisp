@@ -172,3 +172,75 @@ the number of facts joined. Interval i is [10i, 10i+4], so each meets one of the
           (handler-case (progn (early-program (early-rules '(par ?z ?y) test '(edge ?k a ?u))) nil)
             (constraint-logic-unsupported (condition)
               (constraint-logic-unsupported-feature condition))))))
+
+;;; The core of a reason with kinds. In 0.2.0 a kind that fails over a constant gave a core of nothing, and a core the
+;;; store left open was reported as :INCOMPLETE on a complete program.
+
+(defun core-data (program atom)
+  "The kind and the core of the only reason of the why-not of ATOM, each entry (constraint :rule i) or (constraint
+:premise j); and DECIDED-P."
+  (multiple-value-bind (why-not decided-p) (why-not program atom)
+    (values (when why-not
+              (destructuring-bind (reason) (why-not-reasons why-not)
+                (cons (reason-kind reason)
+                      (loop for (constraint kind index) in (reason-core reason)
+                            collect (list constraint kind index)))))
+            decided-p)))
+
+;;; By hand: 5/2 is no integer and 2 is no Boolean, and the other constraints hold for them.
+(deftest-parametrize a-kind-that-fails-over-a-constant-is-the-core
+    ((rule facts atom core) :ids ("integer" "boolean" "second-of-two" "of-a-premise")
+     ('(rule (p ?x) :- (v ?x) (:where (:integer ?x) (>= ?x 0)))
+      '((v 5/2)) '(p 5/2) '((:integer 5/2) :rule 0))
+     ('(rule (p ?x) :- (v ?x) (:where (:boolean ?x)))
+      '((v 2)) '(p 2) '((:boolean 2) :rule 0))
+     ('(rule (p ?x ?y) :- (v ?x) (w ?y) (:where (:integer ?x) (:integer ?y) (>= ?x 0)))
+      '((v 1) (w 5/2)) '(p 1 5/2) '((:integer 5/2) :rule 1))
+     ('(rule (h ?k) :- (tag ?k) (slot ?n) (v ?n))
+      '((tag x) (:constrained (slot ?u) (:integer ?u) (>= ?u 0) (<= ?u 9)) (v 5/2)) '(h x)
+      '((:integer 5/2) :premise 1)))
+  (multiple-value-bind (reason decided-p) (core-data (early-program (list rule) facts) atom)
+    (ok decided-p)
+    (ok (equal (list :constraints core) reason))))
+
+(defun call-with-store-answers (answers function)
+  "The values of FUNCTION as a list, and the reasons of the budget signals it gave: each takes one of ANSWERS, and one
+after the last is left."
+  (let ((signals '()))
+    (values (multiple-value-list
+             (handler-bind ((constraint-logic-budget-exceeded
+                              (lambda (condition)
+                                (push (constraint-logic-budget-exceeded-reason condition) signals)
+                                (when answers
+                                  (store-value (pop answers) condition)))))
+               (funcall function)))
+            (reverse signals))))
+
+;;; By hand: 2t = 1 has no integer t, and either bound alone has one. To see it takes a search, which a store budget of
+;;; 0 does not allow.
+(deftest-parametrize a-core-the-store-leaves-open-is-not-decided
+    ((answers expected) :ids ("left" "answered")
+     ('() '(nil nil))
+     ('(1000) '((:constraints ((>= (* 2 ?t) 1) :rule 1) ((<= (* 2 ?t) 1) :rule 2) ((:integer ?t) :rule 0)) t)))
+  (let* ((store (conformance:make-counting-store :inner (exact-store)))
+         (program (make-program :backend (backend) :store store
+                                :rules '((rule (fits ?w) :- (window ?w ?lo ?hi)
+                                               (:where (:integer ?t) (>= (* 2 ?t) ?lo) (<= (* 2 ?t) ?hi))))
+                                :facts '((window a 1 1)))))
+    (ok (program-complete-p program))
+    (setf (conformance:counting-store-budget store) 0)
+    (multiple-value-bind (values signals)
+        (call-with-store-answers answers (lambda () (core-data program '(fits a))))
+      (ok (equal expected values))
+      (ok (equal '(:store) signals)))))
+
+;;; By hand: 2y = 1 gives y = 1/2, and y = x + 1 then x = -1/2, which is no integer. Without the equality y is any
+;;; number; without a bound y = 0 or y = 1 will do. So all three rows, and the one kind declared, that of x.
+(deftest a-core-can-rest-on-an-equality-that-makes-a-variable-an-integer
+  (let ((program (early-program '((rule (fits ?w) :- (window ?w ?lo ?hi)
+                                        (:where (:integer ?x) (= ?y (+ ?x 1)) (>= (* 2 ?y) ?lo) (<= (* 2 ?y) ?hi))))
+                                '((window a 1 1) (window b 1 2)))))
+    (ok (equal '((fits b)) (mapcar #'constrained-fact-form (program-facts program :relation 'fits))))
+    (ok (equal '(:constraints ((= ?y (+ ?x 1)) :rule 1) ((>= (* 2 ?y) 1) :rule 2) ((<= (* 2 ?y) 1) :rule 3)
+                 ((:integer ?x) :rule 0))
+               (core-data program '(fits a))))))
