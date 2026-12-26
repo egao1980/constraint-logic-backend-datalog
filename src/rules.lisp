@@ -34,10 +34,11 @@ order, the PLAN (a list of PLAN-STEPs) and ATOMS, the number of positive body at
 (defun prepare-rule (rule &optional bound)
   "The PREPARED of the checked RULE. BOUND are the variables that are bound before the body is tried: none for
 evaluation, the head's variables for a why-not, where the atom binds them. The plan is RULE-BODY in order,
-except that a negated atom or a built-in whose variables BOUND and the positive atoms before it do not all bind
-stands right after the positive atom that binds the last of them, the first place where it is ground: the
-protocol's check guarantees there is one. A step keeps the index its literal has in RULE-BODY. The literals
-are read as RULE-BODY normalises them: a negation is (CL:NOT atom)."
+except that a negated atom or a built-in whose variables BOUND and the positive atoms before it do not all have
+stands right after the positive atom that has the last of them. That is the first place where it can be ground. A
+fact with variables, chosen for one of these atoms, can leave it open there; then MAP-CHOICES tries it later. A step
+keeps the index its literal has in RULE-BODY. The literals are read as RULE-BODY normalises them: a negation is
+(CL:NOT atom)."
   (let ((plan '()) (bound (copy-list bound)) (waiting '()) (atoms 0))
     (flet ((ready-p (step)
              (subsetp (term-variables (plan-step-literal step)) bound)))

@@ -27,3 +27,148 @@ the number of facts joined. Interval i is [10i, 10i+4], so each meets one of the
   (multiple-value-bind (calls joined) (shared-interval-calls 48 kinds)
     (ok (= 48 joined))
     (ok (<= calls bound))))
+
+;;; A test of a body, a built-in or a negated atom, whose variable a chosen fact leaves open waits for the atom that
+;;; gives it a number. There always is one: the protocol refuses a test with a variable that no atom surely binds. So
+;;; the order of a body does not matter.
+
+(defun orders-of (list)
+  "Every order of the elements of LIST."
+  (if (null list)
+      (list '())
+      (loop for element in list
+            append (mapcar (lambda (rest) (cons element rest))
+                           (orders-of (remove element list :test #'eq :count 1))))))
+
+(defparameter *early-facts*
+  '((:constrained (par ?u 1) (>= ?u 0) (<= ?u 2)) (edge b a 1) (edge d a 5) (edge e a 2) (ent c 2))
+  "Beside the edges, one fact with a number left open. 1 and 2 lie in its interval, 5 does not.")
+
+(defun early-rules (&rest body)
+  "H with BODY, and above it the edges that have no H."
+  `((rule (h ?k) :- ,@body)
+    (rule (none ?k) :- (edge ?k ?u ?z) (not (h ?k)))))
+
+(defun early-program (rules &optional (facts *early-facts*))
+  (make-program :backend (backend) :store (exact-store) :rules rules :facts facts))
+
+(defun early-model (program)
+  "The nodes of H and those of NONE, each in model order."
+  (flet ((nodes (relation)
+           (mapcar (lambda (fact) (second (constrained-fact-pattern fact)))
+                   (program-facts program :relation relation))))
+    (list (nodes 'h) (nodes 'none))))
+
+(deftest-parametrize the-order-of-a-body-does-not-change-the-model
+    ((test expected) :ids ("true-of-every-number" "less" "negation")
+     ('(<= ?z ?z) '((b e) (d)))
+     ('(< ?z 2) '((b) (d e)))
+     ('(not (ent c ?z)) '((b) (d e))))
+  (let ((bodies (orders-of `((par ?z ?y) ,test (edge ?k a ?z)))))
+    (ok (= 6 (length bodies)))
+    (ok (equal '() (remove expected bodies
+                           :key (lambda (body) (early-model (early-program (apply #'early-rules body))))
+                           :test #'equal)))))
+
+(deftest a-test-waits-for-the-last-of-its-variables
+  ;; b: 1 < 2. d: 2 < 1 is false. e: 9 is no value of hi.
+  (let ((bodies (orders-of '((lo ?z) (hi ?w) (< ?z ?w) (edge ?k ?z) (mark ?k ?w))))
+        (facts '((:constrained (lo ?u) (>= ?u 0) (<= ?u 2)) (:constrained (hi ?u) (>= ?u 1) (<= ?u 3))
+                 (edge b 1) (mark b 2) (edge d 2) (mark d 1) (edge e 0) (mark e 9))))
+    (ok (= 120 (length bodies)))
+    (ok (equal '() (remove '((h b)) bodies
+                           :key (lambda (body)
+                                  (mapcar #'constrained-fact-form
+                                          (program-facts (early-program `((rule (h ?k) :- ,@body)) facts)
+                                                         :relation 'h)))
+                           :test #'equal)))))
+
+(deftest-parametrize a-write-on-a-program-with-an-early-test
+    ((write expected) :ids ("assert-an-edge" "assert-the-interval-again" "retract-an-edge" "retract-the-interval"
+                            "assert-what-is-negated" "retract-what-is-negated")
+     ('(:assert ((edge f a 0))) '((b f) (d e)))
+     ('(:assert ((:constrained (par ?u 2) (>= ?u 4) (<= ?u 6)))) '((b d) (e)))
+     ('(:retract ((edge b a 1))) '(() (d e)))
+     ('(:retract ((:constrained (par ?u 1) (>= ?u 0) (<= ?u 2)))) '(() (b d e)))
+     ('(:assert ((ent c 1))) '(() (b d e)))
+     ('(:retract ((ent c 2))) '((b e) (d))))
+  (let* ((program (early-program (early-rules '(par ?z ?y) '(not (ent c ?z)) '(edge ?k a ?z))))
+         (before (program-facts program)))
+    (ok (equal '((b) (d e)) (early-model program)))
+    (apply #'update program write)
+    (ok (eq :incremental (getf (datalog-backend-update-statistics (program-backend program)) :mode)))
+    (ok (equal expected (early-model program)))
+    (ok (equal '() (write-differences program before
+                                      '((h b) (h d) (h e) (h f) (none b) (none d) (none e) (none f)))))))
+
+(defun last-tests (rules)
+  "RULES with the built-ins and the negated atoms of each body after its other literals."
+  (flet ((test-p (literal)
+           (member (first literal) '(not < <= > >= = /=))))
+    (loop for (operator head arrow . body) in rules
+          collect `(,operator ,head ,arrow ,@(remove-if #'test-p body) ,@(remove-if-not #'test-p body)))))
+
+(defparameter *early-rules*
+  '((rule (h ?k ?z) :- (par ?z) (< ?z 4) (not (ent ?z)) (edge ?k ?z))
+    (rule (near ?k ?m) :- (par ?z) (par ?w) (/= ?z ?w) (<= ?z ?w) (edge ?k ?z) (edge ?m ?w))
+    (rule (none ?k) :- (edge ?k ?z) (not (h ?k ?z)))
+    (rule (alone ?k) :- (par ?z) (not (near ?k ?k)) (not (ent ?z)) (edge ?k ?z) (not (none ?k)))))
+
+(defparameter *early-pool*
+  '((:constrained (par ?u) (>= ?u 0) (<= ?u 2)) (:constrained (par ?u) (>= ?u 2) (<= ?u 5)) (par 3)
+    (ent 1) (ent 2) (edge a 1) (edge a 3) (edge b 2) (edge c 0) (edge c 4) (edge d 1)))
+
+(deftest-parametrize generated-writes-with-early-tests
+    ((seed) :rows (loop for seed from 1 to 12 collect (list seed)))
+  (multiple-value-bind (base sequence) (writes-from seed *early-pool* 6)
+    (let ((program (early-program *early-rules* base)))
+      (ok (equal '()
+                 (loop for (asserted retracted) in sequence
+                       for before = (program-facts program)
+                       do (update program :assert asserted :retract retracted)
+                       append (write-differences program before '((h a 1) (h c 4) (near a b) (none d) (alone a)))
+                       unless (same-facts-p (program-facts program)
+                                            (program-facts (early-program (last-tests *early-rules*)
+                                                                          (program-base-facts program))))
+                         collect :order))))))
+
+(deftest a-proof-with-an-early-test-replays
+  (let* ((body '((par ?z ?y) (<= ?z ?z) (not (ent c ?z)) (edge ?k a ?z)))
+         (proof (explain (early-program (apply #'early-rules body)) '(h b)))
+         (bindings (proof-bindings proof)))
+    (ok (equal '((?k . b) (?z . 1) (?y . 1)) bindings))
+    (ok (equal '((<= 1 1)) (proof-builtins proof)))
+    (ok (equal '((ent c 1)) (proof-negated proof)))
+    (ok (equal (sublis bindings '(h ?k)) (constrained-fact-pattern (proof-fact proof))))
+    (ok (= 2 (length (proof-premises proof))))
+    (ok (every (lambda (premise atom)
+                 (fact-covers-p (proof-fact premise) (canonical (sublis bindings atom)) :store (exact-store)))
+               (proof-premises proof) '((par ?z ?y) (edge ?k a ?z))))))
+
+;;; The reasons by hand, the test second in the body. d: 5 passes the first test, and is not in the interval. e: 2 is
+;;; in the interval, and fails the second and the third. zz has no edge, so nothing gives ?z a number and no test fails.
+(deftest-parametrize the-why-not-of-a-rule-with-an-early-test
+    ((test atom expected)
+     ('(<= ?z ?z) '(h d) '(:constraints nil nil (((<= 5 2) :premise 0))))
+     ('(< ?z 2) '(h d) '(:builtin (< ?z 2) 1 ()))
+     ('(< ?z 2) '(h e) '(:builtin (< ?z 2) 1 ()))
+     ('(not (ent c ?z)) '(h e) '(:negation (not (ent c ?z)) 1 ()))
+     ('(<= ?z ?z) '(h zz) '(:no-match (edge ?k a ?z) 2 ()))
+     ('(not (ent c ?z)) '(h zz) '(:no-match (edge ?k a ?z) 2 ())))
+  (let* ((program (early-program (early-rules '(par ?z ?y) test '(edge ?k a ?z))))
+         (reasons (why-not-reasons (why-not program atom))))
+    (ok (= 1 (length reasons)))
+    (ok (equal expected
+               (let ((reason (first reasons)))
+                 (list (reason-kind reason) (reason-literal reason) (reason-index reason)
+                       (loop for (constraint kind index) in (reason-core reason)
+                             collect (list constraint kind index))))))))
+
+(deftest-parametrize a-test-that-can-stay-open-is-refused
+    ((test feature)
+     ('(<= ?z ?z) :constraint-builtin)
+     ('(not (ent c ?z)) :constraint-negation))
+  (ok (eq feature
+          (handler-case (progn (early-program (early-rules '(par ?z ?y) test '(edge ?k a ?u))) nil)
+            (constraint-logic-unsupported (condition)
+              (constraint-logic-unsupported-feature condition))))))

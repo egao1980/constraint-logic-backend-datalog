@@ -91,26 +91,24 @@ with a variable of a fact."
   (mapcar #'cdr (sort (copy-list indexed) #'< :key #'car)))
 
 (defun builtin-holds-p (form)
-  "Is the built-in FORM, a literal of RULE-BODY under bindings, true? Its operator is one of the CL symbols
+  "Is the ground built-in FORM, a literal of RULE-BODY under bindings, true? Its operator is one of the CL symbols
 = /= < <= > >=, as RULE-BODY normalises it. The meaning is logic-protocol's, which exports no evaluator: = and
 /= are EQUAL on two constants of any kind; <, <=, > and >= hold between two rationals, by value, and between
 two strings, by STRING< and its kin (the codes of the characters, case-sensitive); a pair of any other kinds,
-a number and a string, symbols or keywords, is not ordered. A built-in that is not ground is not true."
+a number and a string, symbols or keywords, is not ordered."
   (destructuring-bind (operator a b) form
-    (and (not (lp:logic-variable-p a))
-         (not (lp:logic-variable-p b))
-         (flet ((ordered-p (numbers strings)
-                  (declare (type function numbers strings))
-                  (cond ((and (rationalp a) (rationalp b)) (funcall numbers a b))
-                        ((and (stringp a) (stringp b)) (and (funcall strings a b) t))
-                        (t nil))))
-           (ecase operator
-             (= (equal a b))
-             (/= (not (equal a b)))
-             (< (ordered-p #'< #'string<))
-             (<= (ordered-p #'<= #'string<=))
-             (> (ordered-p #'> #'string>))
-             (>= (ordered-p #'>= #'string>=)))))))
+    (flet ((ordered-p (numbers strings)
+             (declare (type function numbers strings))
+             (cond ((and (rationalp a) (rationalp b)) (funcall numbers a b))
+                   ((and (stringp a) (stringp b)) (and (funcall strings a b) t))
+                   (t nil))))
+      (ecase operator
+        (= (equal a b))
+        (/= (not (equal a b)))
+        (< (ordered-p #'< #'string<))
+        (<= (ordered-p #'<= #'string<=))
+        (> (ordered-p #'> #'string>))
+        (>= (ordered-p #'>= #'string>=))))))
 
 (defun absent-p (model atom store ask &key (start 0))
   "Does the ground ATOM not hold in MODEL: does no fact cover it? A ground fact is found by its pattern;
@@ -201,12 +199,26 @@ it: see MAP-CANDIDATES-IN-MODEL-ORDER."
                  (map-merged-entries function constants variables start end)
                  (map-live-entries function (table-log table) :start start :end end)))))))
 
+(defun test-later (step steps)
+  "STEPS, the rest of a plan, with the test STEP behind the next atom, among the tests there by its position in
+RULE-BODY; or NIL when no atom is left. For a test that is not ground where it stands: a chosen fact left a variable
+of it open, and only a later atom can give that variable a constant."
+  (let ((atom (position :atom steps :key #'plan-step-kind)))
+    (when atom
+      (let ((place (or (position-if (lambda (other)
+                                      (or (eq (plan-step-kind other) :atom)
+                                          (> (plan-step-index other) (plan-step-index step))))
+                                    steps :start (1+ atom))
+                       (length steps))))
+        (append (subseq steps 0 place) (list step) (nthcdr place steps))))))
+
 (defun map-choices (prepared choice model store ask range on-complete)
   "Enumerate, depth first over the plan of PREPARED, the choices that extend CHOICE over MODEL, and call
-ON-COMPLETE on each that satisfies every literal. RANGE, a function of a positive atom's number and its table,
-gives the positions of the log to choose from: start and end. ASK, a function of a question (see
-CLP:CALL-DECIDING), returns the decided answer of STORE or does not return. Returns the PLAN-STEP of the
-furthest literal that no choice got past, furthest by its position in RULE-BODY and the first met of those,
+ON-COMPLETE on each that satisfies every literal. A test that is not ground under the choice where the plan has it is
+tried behind the next atom instead, see TEST-LATER: so the order of a body does not matter. RANGE, a function of a
+positive atom's number and its table, gives the positions of the log to choose from: start and end. ASK, a function
+of a question (see CLP:CALL-DECIDING), returns the decided answer of STORE or does not return. Returns the PLAN-STEP
+of the furthest literal that no choice got past, furthest by its position in RULE-BODY and the first met of those,
 or NIL when none failed."
   (declare (type function ask range on-complete))
   (let ((furthest -1) (failed nil))
@@ -214,6 +226,10 @@ or NIL when none failed."
     (labels ((fail (step)
                (when (> (plan-step-index step) furthest)
                  (setf furthest (plan-step-index step) failed step)))
+             (walk-later (step steps choice)
+               ;; no atom left: the protocol refuses a rule that can come here
+               (let ((later (test-later step steps)))
+                 (if later (walk later choice) (fail step))))
              (walk (steps choice)
                (if (null steps)
                    (funcall on-complete choice)
@@ -236,27 +252,31 @@ or NIL when none failed."
                             (fail step))))
                        (:negation
                         (let ((atom (sublis bindings (plan-step-atom step))))
-                          (if (and (lp:ground-atom-p atom) (absent-p model atom store ask))
-                              (walk (rest steps)
-                                    (make-choice :bindings bindings
-                                                 :tied (choice-tied choice)
-                                                 :premises (choice-premises choice)
-                                                 :parts (choice-parts choice)
-                                                 :negated (acons (plan-step-index step) atom
-                                                                 (choice-negated choice))
-                                                 :builtins (choice-builtins choice)))
-                              (fail step))))
+                          (cond ((not (lp:ground-atom-p atom))
+                                 (walk-later step (rest steps) choice))
+                                ((absent-p model atom store ask)
+                                 (walk (rest steps)
+                                       (make-choice :bindings bindings
+                                                    :tied (choice-tied choice)
+                                                    :premises (choice-premises choice)
+                                                    :parts (choice-parts choice)
+                                                    :negated (acons (plan-step-index step) atom
+                                                                    (choice-negated choice))
+                                                    :builtins (choice-builtins choice))))
+                                (t (fail step)))))
                        (:builtin
                         (let ((form (sublis bindings (plan-step-literal step))))
-                          (if (builtin-holds-p form)
-                              (walk (rest steps)
-                                    (make-choice :bindings bindings
-                                                 :tied (choice-tied choice)
-                                                 :premises (choice-premises choice)
-                                                 :parts (choice-parts choice)
-                                                 :negated (choice-negated choice)
-                                                 :builtins (acons (plan-step-index step) form
-                                                                  (choice-builtins choice))))
-                              (fail step)))))))))
+                          (cond ((some #'lp:logic-variable-p (rest form))
+                                 (walk-later step (rest steps) choice))
+                                ((builtin-holds-p form)
+                                 (walk (rest steps)
+                                       (make-choice :bindings bindings
+                                                    :tied (choice-tied choice)
+                                                    :premises (choice-premises choice)
+                                                    :parts (choice-parts choice)
+                                                    :negated (choice-negated choice)
+                                                    :builtins (acons (plan-step-index step) form
+                                                                     (choice-builtins choice)))))
+                                (t (fail step))))))))))
       (walk (prepared-plan prepared) choice))
     failed))
