@@ -17,11 +17,11 @@
     (apply #'make-program :backend backend :store (exact-store)
                           :rules (list *squaring-rule*) :facts *squaring-facts* keys)))
 
-(deftest the-backend-needs-the-protocol-0-3-0
-  (ok (member '(:version "constraint-logic-protocol" "0.3.0")
+(deftest the-backend-needs-the-protocol-0-4-0
+  (ok (member '(:version "constraint-logic-protocol" "0.4.0")
               (asdf:system-depends-on (asdf:find-system "constraint-logic-backend-datalog"))
               :test #'equal))
-  (ok (asdf:version-satisfies (asdf:find-system "constraint-logic-protocol") "0.3.0")))
+  (ok (asdf:version-satisfies (asdf:find-system "constraint-logic-protocol") "0.4.0")))
 
 (deftest statistics-of-an-evaluation-the-size-limit-stops
   ;; the fact that is too large is derived and not kept: it is no step and removes nothing

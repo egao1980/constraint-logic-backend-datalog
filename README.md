@@ -2,7 +2,7 @@
 
 The first backend of [`constraint-logic-protocol`](https://github.com/egao1980/constraint-logic-protocol) for [cl-stack](https://github.com/egao1980/cl-stack): bottom-up, semi-naive evaluation of constraint Datalog, stratum by stratum, with covering by one fact in both directions and a step budget on the relations that recurse through a constraint variable. The store is an exact `optimize-protocol` backend (`optimize-backend-simplex`, which this system depends on).
 
-**Status:** 0.3.0 (slices CL0, CL1 and CL3, Track L). Brief and the full contract: [cl-stack/docs/capabilities/constraint-logic.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/constraint-logic.md), sections "CL0 contract", "CL1 contract" and "CL3 contract".
+**Status:** 0.4.0 (slices CL0 to CL3, Track L). Brief and the full contract: [cl-stack/docs/capabilities/constraint-logic.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/constraint-logic.md), sections "CL0 contract" to "CL3 contract".
 
 ```lisp
 (asdf:load-system "constraint-logic-backend-datalog")   ; sets *constraint-logic-backend* when it is NIL
@@ -23,7 +23,7 @@ The first backend of [`constraint-logic-protocol`](https://github.com/egao1980/c
 - `(datalog-backend-statistics backend)` → `(:rounds n :derived n :kept n :subsumed n)` of its last evaluation; after an update the counts are of that update.
 - `(datalog-backend-update-statistics backend)` → `(:mode m :retracted n)` of its last evaluation: `:incremental` or `:from-nothing`, and the number of facts of the model before that an update removed.
 - Both readers answer from one record for each backend object: that of the last evaluation or update of any program on it. Programs made without `:backend` share the default backend, so read the statistics right after the write, or give a program its own `(make-instance 'datalog-backend)`.
-- Needs `constraint-logic-protocol` 0.3.0. An evaluation stops, incomplete, at the step budget (`:steps`), at a question the store leaves open (`:store`) and at a derived fact whose numbers are larger than `*constraint-logic-size-limit*` (`:size`); each is signalled as `constraint-logic-budget-exceeded` with `store-value` first. Every fact of a stopped program holds, and none covers another.
+- Needs `constraint-logic-protocol` 0.4.0. An evaluation stops, incomplete, at the step budget (`:steps`), at a question the store leaves open (`:store`) and at a derived fact whose numbers are larger than `*constraint-logic-size-limit*` (`:size`); each is signalled as `constraint-logic-budget-exceeded` with `store-value` first. Every fact of a stopped program holds, and none covers another.
 - `why-not` tries the literals in the order of the rule's body with the head's variables bound by the atom, and for each literal the facts in the order of the model (`constrained-fact<`). So its reasons and cores depend on the rules and the facts of the model, not on the order of the base facts or on earlier writes. It says `:incomplete` when the rule would derive the atom from what a stopped evaluation derived, and returns NIL, NIL when the store leaves a question it needs open.
 
 ## Integer and Boolean variables
@@ -45,6 +45,18 @@ The first backend of [`constraint-logic-protocol`](https://github.com/egao1980/c
 - **`why-not` can be undecided.** With integer variables the store may not find a core, or a point, within its budget. That is the `:store` signal, and NIL, NIL when nobody answers it; it is never reported as `:incomplete`. With unbounded integer variables a question can stay open at every budget, so a handler that answers `store-value` each time must stop by itself.
 - **Elimination.** A rule whose head leaves out an integer variable that cannot be eliminated exactly stops the evaluation with the error `constraint-logic-unsupported`, feature `:integer-elimination`. Whether that happens can depend on the order of the rules and of the writes: the rule is refused when it meets a fact it cannot eliminate from before a wider fact, from which it can, has covered that one.
 - **0-1 questions on another backend** are the store's choice: `(make-program … :store (make-store :zero-one-backend b))`. This backend takes no option for it, and the model is the same with and without.
+
+## Optimisation in queries
+
+`query-optima`, `query-best` and their soft constraints are the protocol's, over the model this backend keeps, and need nothing from it. On the program `*p*` above:
+
+```lisp
+;; the earliest time each place is reached
+(mapcar #'optimum-atom (query-optima *p* '(reach ?x ?t) '(:minimize ?t)))
+;; => ((reach a 0) (reach b 3) (reach c 7))
+(mapcar #'optimum-atom (best-answer-optima (query-best *p* '(reach ?x ?t) '(:minimize ?t) :where '((>= ?t 1)))))
+;; => ((reach a 1))
+```
 
 ## Updates
 
