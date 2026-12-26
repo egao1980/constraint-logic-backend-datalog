@@ -56,7 +56,9 @@ nothing, and the question is for CLP:FACT-COVERS-P."
 cannot hold together: is a number outside a bound, or a variable left without a value? NIL says nothing. A kind
 declaration has no NUMBER and is passed over: whether an integer lies between two bounds is the store's to say."
   (let ((ranges '()))                   ; (variable lower . upper)
-    (loop for (operator term &optional number) in constraints
+    ;; not (operator term &optional number): LOOP destructures no lambda list, NUMBER would always be NIL
+    (loop for (operator term . rest) in constraints
+          for number = (first rest)
           do (when (and (member operator '(>= <=)) (rationalp number))
                (cond ((rationalp term)
                       (unless (if (eq operator '>=) (>= term number) (<= term number))
