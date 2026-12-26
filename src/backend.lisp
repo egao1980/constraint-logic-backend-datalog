@@ -1,6 +1,6 @@
 (in-package #:constraint-logic-backend-datalog)
 
-;;; The contract of this system is the sections "CL0 contract" and "CL1 contract" of
+;;; The contract of this system is the sections "CL0 contract", "CL1 contract" and "CL3 contract" of
 ;;; docs/capabilities/constraint-logic.md in cl-stack, and tests/.
 
 (defclass datalog-backend (clp:constraint-logic-backend)

@@ -28,25 +28,62 @@ number nor a variable?"
               (not (or (rationalp operand) (lp:logic-variable-p operand)))))
         (rest expression)))
 
-(defun choice-core (prepared choice store)
-  "The irreducible core of the constraints of the complete CHOICE of the rule of PREPARED, as a list of
-(constraint :rule i) and (constraint :premise j fact), and T; or NIL and NIL when the constraints can hold.
-A constraint over something that is no number cannot hold and is a core alone; the store is not asked about
-it, and not at all when there is no constraint."
+(defun declaration-p (constraint)
+  "Is CONSTRAINT a kind declaration, (:integer x) or (:boolean x), and not a comparison?"
+  (member (first constraint) '(:integer :boolean)))
+
+(defun core-entries (positions entries store)
+  "The core that CLP:STORE-CORE gave as POSITIONS in ENTRIES, a list of (constraint . origin): the rows, then the
+declarations of the variables that occur in them, in the order of ENTRIES, each origin of a declaration once. No
+position means that a declaration over a constant fails, which is never a member of a core: the first that STORE
+refuses alone is the core."
+  (if positions
+      (let* ((rows (mapcar (lambda (position) (nth position entries)) positions))
+             (variables (term-variables (mapcar #'first rows))))
+        (append rows
+                (remove-duplicates
+                 (remove-if-not (lambda (constraint)
+                                  (and (declaration-p constraint) (member (second constraint) variables)))
+                                entries :key #'first)
+                 :test #'equal :from-end t)))
+      (list (find-if (lambda (constraint)
+                       (and (declaration-p constraint)
+                            (rationalp (second constraint))
+                            (nth-value 1 (clp:store-core store (list constraint)))))
+                     entries :key #'first))))
+
+(defun choice-core (prepared choice store ask)
+  "The core of the constraints of the complete CHOICE of the rule of PREPARED, as a list of (constraint :rule i)
+and (constraint :premise j fact), see CORE-ENTRIES; or NIL when the constraints can hold. A constraint over
+something that is no number cannot hold and is a core alone; the store is not asked about it, and not at all when
+there is no constraint. With the kind of a variable declared the store can leave a core undecided, and says so with
+the values it has for constraints that can hold; only then it is asked for a point too. A question left undecided
+goes to ASK, see MAP-CHOICES, also when the constraints are proven empty and only the core is open."
+  (declare (type function ask))
   (let* ((bindings (choice-bindings choice))
          (entries (append (loop for constraint in (prepared-constraints prepared)
                                 for i from 0
                                 collect (list (sublis bindings constraint) :rule i))
                           (loop for (constraint index entry) in (choice-parts-in-order choice)
                                 collect (list constraint :premise index (entry-fact entry)))))
+         (constraints (mapcar #'first entries))
          (odd (find-if #'non-number-p entries :key #'first)))
-    (cond ((null entries) (values nil nil))
-          (odd (values (list odd) t))
+    (cond ((null entries) nil)
+          (odd (list odd))
           (t
-           (multiple-value-bind (positions infeasible-p) (clp:store-core store (mapcar #'first entries))
-             (if infeasible-p
-                 (values (mapcar (lambda (position) (nth position entries)) positions) t)
-                 (values nil nil)))))))
+           (funcall ask
+                    (lambda (budget)
+                      (multiple-value-bind (positions infeasible-p)
+                          (clp:store-core store constraints :budget budget)
+                        (cond (infeasible-p
+                               (values (core-entries positions entries store) t))
+                              ((some (lambda (constraint)
+                                       (and (declaration-p constraint)
+                                            (lp:logic-variable-p (second constraint))))
+                                     constraints)
+                               ;; a point decides that they can hold; empty without a core decides nothing
+                               (values nil (clp:store-satisfiable-p store constraints :budget budget)))
+                              (t (values nil t))))))))))
 
 (defun rule-reason (rule model atom store ask)
   "The reason why the checked RULE does not derive the ground ATOM over MODEL, or NIL when its head does not
@@ -62,7 +99,6 @@ cannot hold, with the core of the first. ASK: see MAP-CHOICES."
     (unless agree-p
       (return-from rule-reason nil))
     (let* ((prepared (prepare-rule rule (mapcar #'car bindings)))
-           (complete-p nil)
            (first-core nil)
            (failed
              (map-choices prepared (make-choice :bindings bindings) model store ask
@@ -70,14 +106,13 @@ cannot hold, with the core of the first. ASK: see MAP-CHOICES."
                             (declare (ignore number))
                             (values 0 (fill-pointer (table-log table))))
                           (lambda (choice)
-                            (multiple-value-bind (core infeasible-p) (choice-core prepared choice store)
-                              (unless infeasible-p
+                            (let ((core (choice-core prepared choice store ask)))
+                              (unless core
                                 (return-from rule-reason
                                   (clp:make-reason :rule rule :kind :incomplete)))
-                              (unless complete-p
-                                (setf complete-p t
-                                      first-core core)))))))
-      (if complete-p
+                              (unless first-core
+                                (setf first-core core)))))))
+      (if first-core
           (clp:make-reason :rule rule :kind :constraints :core first-core)
           (clp:make-reason :rule rule
                            :kind (ecase (plan-step-kind failed)
@@ -89,8 +124,8 @@ cannot hold, with the core of the first. ASK: see MAP-CHOICES."
 
 (defun why-not (model rules atom store)
   "The WHY-NOT of the ground ATOM over MODEL: one reason per rule of RULES whose head agrees, in order; and T.
-When a question to STORE that a reason needs (whether a fact covers a negated atom) stays undecided and nobody
-gives a new budget, nothing is guessed: the values are NIL and NIL."
+When a question to STORE that a reason needs (whether a fact covers a negated atom, or the core of constraints with
+integer variables) stays undecided and nobody gives a new budget, nothing is guessed: the values are NIL and NIL."
   (flet ((ask (question)
            (multiple-value-bind (answer decided-p) (clp:call-deciding store question)
              (unless decided-p
