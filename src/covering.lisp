@@ -5,9 +5,9 @@
 ;;; the answer is no. It is read from the constraints as they are written.
 
 (defun written-bound (operator variable constraints)
-  "The number N of the first (OPERATOR VARIABLE N) in CONSTRAINTS, or NIL. In a canonical fact the bounds of the
-projection come first, so the first one is the least or the greatest value of VARIABLE, and a point of the fact
-has it."
+  "The number N of the first (OPERATOR VARIABLE N) in CONSTRAINTS, or NIL. In a canonical fact the bounds of a
+variable are its least and its greatest value, over the integer points when the fact has integer variables, so a
+point of the fact has N. The kind declarations before them, (:integer VARIABLE), are no bounds and are passed over."
   (loop for constraint in constraints
         when (and (eq (first constraint) operator)
                   (eq (second constraint) variable)
@@ -53,9 +53,10 @@ nothing, and the question is for CLP:FACT-COVERS-P."
 
 (defun cannot-hold-p (constraints)
   "Do the bounds written in CONSTRAINTS, those of the forms (>= term number) and (<= term number), show that they
-cannot hold together: is a number outside a bound, or a variable left without a value? NIL says nothing."
+cannot hold together: is a number outside a bound, or a variable left without a value? NIL says nothing. A kind
+declaration has no NUMBER and is passed over: whether an integer lies between two bounds is the store's to say."
   (let ((ranges '()))                   ; (variable lower . upper)
-    (loop for (operator term number) in constraints
+    (loop for (operator term &optional number) in constraints
           do (when (and (member operator '(>= <=)) (rationalp number))
                (cond ((rationalp term)
                       (unless (if (eq operator '>=) (>= term number) (<= term number))
