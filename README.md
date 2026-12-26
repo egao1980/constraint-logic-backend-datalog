@@ -43,7 +43,7 @@ The first backend of [`constraint-logic-protocol`](https://github.com/egao1980/c
 
 - **The core of a `:constraints` reason** lists first the rows that cannot hold together over the integer points, then the kind declarations of the variables in those rows, each with its origin: `((:integer ?t) :rule 0)`, `((:integer ?a) :premise 1 fact)`. A declaration over a constant that does not hold is a core alone.
 - **`why-not` can be undecided.** With integer variables the store may not find a core, or a point, within its budget. That is the `:store` signal, and NIL, NIL when nobody answers it; it is never reported as `:incomplete`. With unbounded integer variables a question can stay open at every budget, so a handler that answers `store-value` each time must stop by itself.
-- **Elimination.** A rule whose head leaves out an integer variable that cannot be eliminated exactly stops the evaluation with the error `constraint-logic-unsupported`, feature `:integer-elimination`.
+- **Elimination.** A rule whose head leaves out an integer variable that cannot be eliminated exactly stops the evaluation with the error `constraint-logic-unsupported`, feature `:integer-elimination`. Whether that happens can depend on the order of the rules and of the writes: the rule is refused when it meets a fact it cannot eliminate from before a wider fact, from which it can, has covered that one.
 - **0-1 questions on another backend** are the store's choice: `(make-program … :store (make-store :zero-one-backend b))`. This backend takes no option for it, and the model is the same with and without.
 
 ## Updates
